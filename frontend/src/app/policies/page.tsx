@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Play, RotateCcw, Save } from "lucide-react";
+import { CheckCircle2, GitCompareArrows, Play, RotateCcw, Save } from "lucide-react";
 import { controlPlaneApi, ControlPlaneApiError } from "@/lib/api";
 import type {
   AgentRecord,
@@ -10,12 +10,30 @@ import type {
   ToolRecord,
 } from "@/lib/types";
 import { DecisionBadge, formatTimestamp } from "@/components/Badges";
+import { PolicyDiffViewer } from "@/components/PolicyDiffViewer";
 
 const DEFAULT_ARGS_BY_TOOL: Record<string, string> = {
   AddNumbers: JSON.stringify({ a: 100, b: 25 }, null, 2),
   LookupCatalog: JSON.stringify({ category: "security", limit: 5 }, null, 2),
   DeleteSyntheticRecord: JSON.stringify(
     { record_id: "REC-001", reason: "Policy simulation check" },
+    null,
+    2,
+  ),
+  ReadSyntheticConfidentialHR: JSON.stringify({ employee_code: "EMP-1001" }, null, 2),
+  MockExternalWebhook: JSON.stringify(
+    { target_host: "hooks.synthetic.example", message: "status check" },
+    null,
+    2,
+  ),
+  RunSandboxedPython: JSON.stringify(
+    { code: "result = 2 + 2", context: {}, timeout_ms: 3000 },
+    null,
+    2,
+  ),
+  FetchAllowlistedURL: JSON.stringify({ url: "https://safe.allowed.example/ok" }, null, 2),
+  QuerySyntheticFinanceSQL: JSON.stringify(
+    { sql: "SELECT invoice_code, amount_cents FROM synthetic_finance_records LIMIT 5" },
     null,
     2,
   ),
@@ -29,8 +47,10 @@ export default function PoliciesPage() {
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  // Draft Editor State
+  // Draft Editor & Version Diff State
   const [selectedPolicyId, setSelectedPolicyId] = useState<string>("");
+  const [diffBaseId, setDiffBaseId] = useState<string>("");
+  const [showDiff, setShowDiff] = useState(false);
   const [draftName, setDraftName] = useState("custom-policy-draft");
   const [draftDescription, setDraftDescription] = useState("Updated Rego v1 policy draft");
   const [editorSource, setEditorSource] = useState("");
@@ -67,6 +87,7 @@ export default function PoliciesPage() {
       if (initializeEditor && policyList.length > 0) {
         const active = policyList.find((p) => p.status === "active") ?? policyList[0];
         setSelectedPolicyId(active.id);
+        setDiffBaseId(active.id);
         setEditorSource(active.rego_source);
       }
       if (initializeEditor && agentList.length > 0) {
@@ -303,21 +324,74 @@ export default function PoliciesPage() {
           </div>
 
           <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">
                 Rego v1 Policy Editor (package agentshield.authz)
               </h2>
-              <button
-                id="btn-save-policy-draft"
-                type="button"
-                onClick={() => void handleSaveDraft()}
-                disabled={savingDraft}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {savingDraft ? "Compiling..." : "Compile & Save Draft"}
-              </button>
+              <div className="flex items-center gap-2">
+                {policies.length > 0 && (
+                  <button
+                    id="btn-toggle-policy-diff"
+                    type="button"
+                    onClick={() => setShowDiff((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border ${
+                      showDiff
+                        ? "bg-slate-900 text-white border-slate-900"
+                        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                    }`}
+                  >
+                    <GitCompareArrows className="w-3.5 h-3.5" />
+                    {showDiff ? "Hide Diff" : "Compare Diff"}
+                  </button>
+                )}
+                <button
+                  id="btn-save-policy-draft"
+                  type="button"
+                  onClick={() => void handleSaveDraft()}
+                  disabled={savingDraft}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-teal-700 text-white rounded-md hover:bg-teal-800 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingDraft ? "Compiling..." : "Compile & Save Draft"}
+                </button>
+              </div>
             </div>
+
+            {showDiff && policies.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label htmlFor="select-diff-base" className="font-medium text-slate-600">
+                    Compare baseline version:
+                  </label>
+                  <select
+                    id="select-diff-base"
+                    value={diffBaseId || policies[0].id}
+                    onChange={(e) => setDiffBaseId(e.target.value)}
+                    className="px-2.5 py-1 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                  >
+                    {policies.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.version_label} — {p.name} ({p.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {(() => {
+                  const basePolicy =
+                    policies.find((p) => p.id === diffBaseId) ??
+                    policies.find((p) => p.status === "active") ??
+                    policies[0];
+                  return (
+                    <PolicyDiffViewer
+                      baseLabel={`${basePolicy.version_label} (${basePolicy.name})`}
+                      baseSource={basePolicy.rego_source}
+                      compareLabel="Current Editor Buffer"
+                      compareSource={editorSource}
+                    />
+                  );
+                })()}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input

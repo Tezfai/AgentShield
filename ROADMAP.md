@@ -13,8 +13,8 @@ This roadmap tracks implementation milestones, dependencies, verification gates,
 | **Phase 3** | Auth Hardening, Quotas, Idempotency & Session Taint Tracking | **Completed** | Phase 2 |
 | **Phase 4** | Hardened Docker Sandbox Isolation, Egress Proxy & MCP Adapter | **Completed** | Phase 3 |
 | **Phase 5** | Cryptographically Bound HITL Approval Workflow & Notifications | **Completed** | Phase 4 |
-| **Phase 6** | Full Enterprise Frontend Console (11 Views) & Admin OIDC/Auth0 | **Next** | Phase 5 |
-| **Phase 7** | OpenTelemetry/Jaeger, Security Hardening & OWASP/CI Gates | Planned | Phase 6 |
+| **Phase 6** | Full Enterprise Frontend Console (11 Views), SSE, Export & Cookie Auth | **Completed** | Phase 5 |
+| **Phase 7** | OpenTelemetry/Jaeger, Security Hardening & OWASP/CI Gates | **Next** | Phase 6 |
 | **Phase 8** | Reproducible Benchmarks (Synthetic Suite + AgentDojo) & Tuning | Planned | Phase 7 |
 
 ---
@@ -52,9 +52,10 @@ This roadmap tracks implementation milestones, dependencies, verification gates,
 - **Scope:** Server-side `approvals` state machine (`PENDING -> APPROVED -> EXECUTING -> EXECUTED / FAILED / REJECTED / EXPIRED`), cryptographic `binding_sha256`, TTL expiry, atomic single-use execution, mandatory pre-execution revalidation of agent status & active policy, RBAC separation of duties, `NotificationDispatcher` (mock, Resend email linking strictly to authenticated UI, HMAC-signed SSRF-guarded webhooks), and Approval Queue UI.
 - **Acceptance Criteria:** Destructive calls pause with `202 PENDING`, execute once only upon authenticated approval + revalidation, and reject replay (`409`), expiry (`410`), and post-revocation execution.
 
-### Phase 6: Complete Enterprise Frontend Console & Live Observability UI
+### Phase 6: Complete Enterprise Frontend Console & Live Observability UI — **Completed**
 
-- **Scope:** Complete all 11 enterprise views (adding Policy Diff, Live Activity & Execution Traces via SSE, Approval Queue, Security Incidents, Benchmarks UI, System Configuration, and CSV/JSON Audit Export) plus full Admin Login / OIDC UI flow and strict CSP/security headers.
+- **Scope:** Complete all 11 enterprise views (Overview, Live Activity & Execution Traces SSE, Approval Queue, Security Incidents, Agents & Keys with Rotate/Suspend/Activate, Tool Registry with Kill-Switch, Policies & Simulator with interactive Rego Diff Viewer, Audit History with Signed Checkpoints & formula-safe CSV/JSON Export, Benchmarks UI backed by append-only `benchmark_runs`, System Configuration secret-zero posture), interactive Operator Login (`/login`) storing signed JWT strictly in an `HttpOnly; SameSite=Lax` cookie via Next.js server routes, non-buffering SSE proxy streaming, and strict CSP + HTTP security headers on both FastAPI and Next.js.
+- **Verification:** `opa test` (11/11), Pytest (41/41), `ruff`, `mypy --strict` (66 files), `bandit` (0 issues), `tsc --noEmit`, `eslint`, `next build`, `npm audit` (0 vulnerabilities), and live full-stack smoke test verifying all 11 routes, CSP headers, proxy allowlist, CSV export, SSE stream, and `HttpOnly` JWT cookie login/session/logout.
 
 ### Phase 7: OpenTelemetry, Security Hardening & CI/CD Gates
 

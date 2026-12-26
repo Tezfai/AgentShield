@@ -7,6 +7,9 @@ const CONTROL_PLANE_API_URL = (
 const ADMIN_BOOTSTRAP_TOKEN =
   process.env.ADMIN_BOOTSTRAP_TOKEN ?? "dev-only-bootstrap-admin-token-replace-in-env";
 
+const ALLOW_DEV_BOOTSTRAP_PROXY = process.env.ALLOW_DEV_BOOTSTRAP_PROXY !== "false";
+const ADMIN_SESSION_COOKIE = "agentshield_admin_jwt";
+
 const ALLOWED_ROOT_SEGMENTS = new Set([
   "health",
   "auth",
@@ -16,6 +19,11 @@ const ALLOWED_ROOT_SEGMENTS = new Set([
   "policies",
   "approvals",
   "audit",
+  "incidents",
+  "traces",
+  "stream",
+  "benchmarks",
+  "system",
 ]);
 
 function buildSafeUpstreamUrl(segments: string[], search: string): string | null {
@@ -37,7 +45,7 @@ function buildSafeUpstreamUrl(segments: string[], search: string): string | null
 async function forwardRequest(
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> },
-): Promise<NextResponse> {
+): Promise<Response> {
   const { path } = await context.params;
   const upstreamUrl = buildSafeUpstreamUrl(path, request.nextUrl.search);
 
@@ -49,8 +57,15 @@ async function forwardRequest(
   }
 
   const headers = new Headers();
-  headers.set("Accept", "application/json");
-  headers.set("X-Admin-Token", ADMIN_BOOTSTRAP_TOKEN);
+  const accept = request.headers.get("accept");
+  headers.set("Accept", accept ?? "application/json");
+
+  const cookieJwt = request.cookies.get(ADMIN_SESSION_COOKIE)?.value;
+  if (cookieJwt) {
+    headers.set("Authorization", `Bearer ${cookieJwt}`);
+  } else if (ALLOW_DEV_BOOTSTRAP_PROXY) {
+    headers.set("X-Admin-Token", ADMIN_BOOTSTRAP_TOKEN);
+  }
 
   let body: string | undefined;
   if (request.method !== "GET" && request.method !== "HEAD") {
@@ -69,13 +84,34 @@ async function forwardRequest(
       cache: "no-store",
     });
 
+    const contentType = upstreamResponse.headers.get("content-type") ?? "application/json";
+
+    // Stream Server-Sent Events directly without buffering
+    if (contentType.includes("text/event-stream") && upstreamResponse.body) {
+      return new Response(upstreamResponse.body, {
+        status: upstreamResponse.status,
+        headers: {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-store",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    }
+
     const responseText = await upstreamResponse.text();
+    const outHeaders: Record<string, string> = {
+      "Content-Type": contentType,
+      "Cache-Control": "no-store",
+    };
+    const disposition = upstreamResponse.headers.get("content-disposition");
+    if (disposition) {
+      outHeaders["Content-Disposition"] = disposition;
+    }
+
     return new NextResponse(responseText, {
       status: upstreamResponse.status,
-      headers: {
-        "Content-Type": upstreamResponse.headers.get("content-type") ?? "application/json",
-        "Cache-Control": "no-store",
-      },
+      headers: outHeaders,
     });
   } catch {
     return NextResponse.json(
@@ -91,20 +127,20 @@ async function forwardRequest(
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> },
-): Promise<NextResponse> {
+): Promise<Response> {
   return forwardRequest(request, context);
 }
 
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> },
-): Promise<NextResponse> {
+): Promise<Response> {
   return forwardRequest(request, context);
 }
 
 export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> },
-): Promise<NextResponse> {
+): Promise<Response> {
   return forwardRequest(request, context);
 }

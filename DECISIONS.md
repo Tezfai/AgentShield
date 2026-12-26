@@ -75,8 +75,8 @@ This document records the core architectural and technology decisions for AgentS
 
 ## ADR-006: Frontend — Next.js App Router + TypeScript + Tailwind CSS + REST & SSE
 
-- **Status:** 6 Views Implemented (Phases 2 & 5); Full Console Phase 6
-- **Decision:** Standardize on **Next.js (App Router) + React + strict TypeScript + Tailwind CSS** communicating with FastAPI via typed REST JSON APIs and an allowlisted server-side Route Handler proxy (`/api/control-plane/[...path]`) so admin credentials never enter client bundles. Add Server-Sent Events (SSE) for real-time activity/approval streams in Phase 6 and skip GraphQL to avoid unnecessary complexity and attack surface.
+- **Status:** Implemented (Phases 2, 5 & 6)
+- **Decision:** Standardize on **Next.js (App Router) + React + strict TypeScript + Tailwind CSS** communicating with FastAPI via typed REST JSON APIs, non-buffering Server-Sent Events (SSE) (`/api/v1/stream/events`), and an allowlisted server-side Route Handler proxy (`/api/control-plane/[...path]`) backed by server-set `HttpOnly; SameSite=Lax` JWT session cookies (`/api/auth/login`, `/api/auth/logout`, `/api/auth/session`) so admin credentials never enter client bundles. Enforce strict CSP and HTTP security headers on both Next.js and FastAPI, and skip GraphQL to avoid unnecessary complexity and attack surface.
 
 ---
 

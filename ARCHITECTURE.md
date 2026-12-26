@@ -1,7 +1,7 @@
 # AgentShield Architecture
 
-> **Current Implementation Status:** **Phase 5 — Cryptographically Bound HITL Approval Workflow, Pre-Execution Revalidation, Notification Dispatcher (Mock / Resend / SSRF-Guarded Signed Webhooks) & Approval Queue UI Implemented and Verified.**
-> Remaining frontend console views & SSE (Phase 6), OpenTelemetry/Jaeger & CI gates (Phase 7), and reproducible benchmarks (Phase 8) remain **Planned**. See Section 7 for exact per-component status.
+> **Current Implementation Status:** **Phase 6 — Complete Enterprise Frontend Console (All 11 Views), Policy Diff, Live Activity SSE, Security Incidents, Benchmarks UI, System Configuration, Audit CSV/JSON Export, HttpOnly JWT Login & Strict CSP/Security Headers Implemented and Verified.**
+> OpenTelemetry/Jaeger & CI gates (Phase 7) and reproducible benchmarks (Phase 8) remain **Planned**. See Section 7 for exact per-component status.
 
 ---
 
@@ -204,21 +204,21 @@ All Admin endpoints require valid Admin OIDC/JWT + RBAC role verification. Agent
 
 ---
 
-## 5. Planned Enterprise Frontend Views `[ADR-006]`
+## 5. Enterprise Frontend Console Views `[ADR-006 — Implemented Phase 6]`
 
-Built with **Next.js (App Router), React, TypeScript (strict), Tailwind CSS**, backed strictly by real Control Plane APIs:
+Built with **Next.js 16 (App Router), React 19, TypeScript (strict), Tailwind CSS 4**, backed strictly by real Control Plane APIs through an allowlisted server-side proxy (`/api/control-plane/[...path]`) and `HttpOnly; SameSite=Lax` JWT session cookies (`/api/auth/login`, `/api/auth/logout`, `/api/auth/session`):
 
-1. **Overview / Dashboard** — Real-time allow/deny/pending counts, policy decision latency percentiles, active agents, top blocked rules, audit chain integrity indicator.
-2. **Agents & Identities** — Agent inventory, trust tiers, roles, rate/token quotas, key issuance (one-time secret display), key rotation, and instant revocation.
-3. **Tool Registry** — Registered tools (built-in & MCP), input/output JSON Schemas, risk tiers, sandbox profiles, manifest hashes, enable/disable toggles.
-4. **Policies & Permissions** — Versioned Rego policy editor with syntax highlighting, diff view, validation checks, activation/rollback controls.
-5. **Policy Simulator** — Dry-run form (pick agent, tool, sample args, session taint) returning deterministic `ALLOW`/`DENY`/`REQUIRE_APPROVAL`, matched rules, and obligations without executing any tool.
-6. **Live Activity & Traces** — Real-time execution stream + drill-down waterfall linking agent run -> gateway -> policy -> approval -> sandbox -> OpenTelemetry trace ID.
-7. **Human Approval Queue** — Pending high-risk actions with full canonicalized (redacted) arguments, triggered rules, binding hash, expiry countdown, and authenticated Approve/Reject actions with mandatory justification notes.
-8. **Security Incidents** — Blocked prompt-injection attempts, SSRF blocks, quota violations, sandbox timeouts, and failed auth spikes.
-9. **Audit History** — Filterable, immutable event explorer with chain verification status and CSV/JSON compliance export.
-10. **Benchmarks** — Reproducible comparison tables and charts across all 4 defense modes (dev vs. held-out splits).
-11. **System Configuration** — Policy engine health, OIDC/Auth0 status, notification channels (Resend/webhooks), redaction patterns, and retention settings (never displaying secret values).
+1. **Overview / Dashboard (`/`)** — Real-time allow/deny/pending counts, active agents, active policy version, OPA health, pending HITL approvals count, and audit chain integrity indicator.
+2. **Agents & Identities (`/agents`)** — Agent inventory, roles, allowlisted tools, one-time key issuance disclosure, zero-downtime key rotation, agent suspend/activate lifecycle toggles, and instant key revocation.
+3. **Tool Registry (`/tools`)** — Registered tools (built-in, sandboxed, read-only SQL, MCP), strict input/output JSON Schemas, risk tiers, sandbox profiles, manifest SHA-256 hashes, and instant enable/disable kill-switch controls.
+4. **Policies & Permissions (`/policies`)** — Versioned Rego v1 policy editor, compile-time validation, atomic activation/rollback controls, and interactive line-level **Policy Diff Viewer** comparing any persisted version against the editor buffer.
+5. **Policy Simulator (`/policies`)** — Dry-run form (select agent, tool, canonical JSON args, simulated session taint, active vs. editor Rego) returning deterministic `ALLOW`/`DENY`/`REQUIRE_APPROVAL`, matched rules, latency, and obligations without executing any tool.
+6. **Live Activity & Execution Traces (`/activity`)** — Real-time non-buffering Server-Sent Events (SSE) stream (`/api/v1/stream/events`) + grouped `trace_id` execution waterfalls displaying ordered mediation stages, matched rules, and server-side `ExecutionRun` taint labels.
+7. **Human Approval Queue (`/approvals`)** — Pending high-risk actions with pre-redacted canonical arguments, triggered rules, `binding_sha256`, expiry timestamps, mandatory justification notes, and authenticated Approve & Execute / Reject actions.
+8. **Security Incidents (`/incidents`)** — Severity-classified (`critical`, `high`, `medium`) security violations aggregated from the append-only audit ledger (SSRF pivots, MCP rug pulls, SQL AST violations, taint denials, auth failures, HITL revalidation denials) plus top triggered rules.
+9. **Audit History (`/audit`)** — Filterable, immutable event explorer with on-demand hash-chain verification, signed checkpoint creation, and formula-neutralized CSV / verified JSON compliance export (`/api/v1/audit/export`).
+10. **Benchmarks (`/benchmarks`)** — Reproducible M1–M4 comparison UI backed directly by append-only `benchmark_runs` (renders an explicit empty state with zero fabricated metrics until Phase 8 runs execute).
+11. **System Configuration (`/settings`) & Operator Sign-In (`/login`)** — Read-only live Control Plane security posture (OPA health, sandbox caps, egress allowlist, notification mode, CredentialBroker scope names, active redaction pattern labels — zero secrets) plus interactive RBAC login.
 
 ---
 
@@ -238,7 +238,7 @@ agentshield/
 │
 ├── backend/                   # Python 3.12 / FastAPI Control Plane
 │   ├── src/agentshield/
-│   │   ├── api/               # REST routers, auth dependencies, OpenAPI schemas
+│   │   ├── api/               # REST routers, console routes (SSE/export/incidents), deps, schemas
 │   │   ├── auth/              # Agent key HMAC/JWT verification, Admin OIDC/RBAC
 │   │   ├── gateway/           # Central mediation pipeline, RFC 8785 canonicalizer
 │   │   ├── policy/            # Pluggable PolicyEngine, OPA adapter, versioning service
@@ -250,14 +250,14 @@ agentshield/
 │   │   ├── agents/            # OpenAI Agents SDK & deterministic ScriptedModel harness
 │   │   ├── tools/             # Built-in, sandboxed, read-only SQL & governed MCP adapter
 │   │   ├── notifications/     # Mock, Resend email & SSRF-guarded HMAC-signed webhooks
-│   │   ├── db/                # SQLAlchemy 2.x models & Alembic migrations (0001–0005)
+│   │   ├── db/                # SQLAlchemy 2.x models & Alembic migrations (0001–0006)
 │   │   └── config/            # Pydantic BaseSettings typed configuration
-│   └── tests/                 # Unit, integration, authorization, sandbox, MCP & HITL tests
+│   └── tests/                 # Unit, integration, authz, sandbox, MCP, HITL & console tests
 │
 ├── frontend/                  # Next.js 16 App Router + TypeScript + Tailwind CSS 4
 │   └── src/
-│       ├── app/               # App Router pages (incl. /approvals) & allowlisted API proxy
-│       ├── components/        # Enterprise console layout & status badges
+│       ├── app/               # All 11 console views, /api/auth/* cookie routes & allowlisted proxy
+│       ├── components/        # Enterprise console shell, PolicyDiffViewer & status badges
 │       └── lib/               # Strict TypeScript API client & contracts
 │
 ├── policies/                  # Rego v1 policies & `opa test` unit suites
@@ -273,15 +273,15 @@ agentshield/
 | Component | Status | Notes |
 |---|---|---|
 | Core technical & security documentation | **Completed** | `ARCHITECTURE.md`, `DECISIONS.md`, `THREAT_MODEL.md`, `SECURITY.md`, `BENCHMARK.md`, `ROADMAP.md` |
-| Control Plane API & PostgreSQL 16 + Alembic | **Implemented (Phases 1–5)** | FastAPI app (`backend/`), `infra/docker-compose.yml`, migrator vs. restricted `agentshield_app` & `agentshield_readonly` roles, migrations `0001`–`0005` |
-| Agent Identity & Admin RBAC | **Implemented (Phases 1, 3 & 5)** | Rotatable/expirable/revocable HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` mismatch defense, salted `scrypt` + HS256 JWT & pluggable Auth0 OIDC RS256 JWKS with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`) |
+| Control Plane API & PostgreSQL 16 + Alembic | **Implemented (Phases 1–6)** | FastAPI app (`backend/`), `infra/docker-compose.yml`, migrator vs. restricted `agentshield_app` & `agentshield_readonly` roles, migrations `0001`–`0006` (incl. append-only `benchmark_runs`) |
+| Agent Identity & Admin RBAC | **Implemented (Phases 1, 3, 5–6)** | Rotatable/expirable/revocable HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` mismatch defense, salted `scrypt` + HS256 JWT (`HttpOnly; SameSite=Lax` console cookie) & pluggable Auth0 OIDC RS256 JWKS with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`) |
 | Idempotency, Quotas & Session Taint Tracking | **Implemented (Phases 3 & 5)** | `Idempotency-Key` deduplication (`200` + `202` approvals) & `409` conflict guard, PostgreSQL sliding-window rate/token quotas (`429`), server-side `ExecutionRun` taint propagation & cross-agent run-hijack blocking |
-| Schema Validation, Canonicalization & Redaction | **Implemented (Phases 1 & 4–5)** | Strict Pydantic v2 (`extra="forbid"`), RFC 8785 canonicalizer, `sqlglot` read-only SQL AST allowlist, pre-persistence & pre-notification `RedactionPipeline` |
-| Append-Only Audit Log & Signed Checkpoints | **Implemented (Phases 1 & 3)** | PostgreSQL `REVOKE UPDATE/DELETE` + immutability triggers on `audit_logs` & `audit_checkpoints`, SHA-256 hash chain, HMAC-SHA256 signed anchors, `/api/v1/audit/verify` |
-| Policy Engine (`OPAPolicyEngine` + Rego v1) | **Implemented (Phases 2 & 4)** | OPA 1.4.2 (`infra/docker-compose.yml`), `policies/agentshield/authz.rego`, immutable `policy_versions`, atomic activate/rollback, `/api/v1/policies/simulate`, `sandbox_runner` role rule, fail-closed outage handling |
+| Schema Validation, Canonicalization & Redaction | **Implemented (Phases 1 & 4–6)** | Strict Pydantic v2 (`extra="forbid"`), RFC 8785 canonicalizer, `sqlglot` read-only SQL AST allowlist, pre-persistence / pre-export / pre-notification `RedactionPipeline` |
+| Append-Only Audit Log, Checkpoints & Export | **Implemented (Phases 1, 3 & 6)** | PostgreSQL `REVOKE UPDATE/DELETE` + immutability triggers on `audit_logs` & `audit_checkpoints`, SHA-256 hash chain, HMAC-SHA256 signed anchors, `/api/v1/audit/verify`, formula-neutralized CSV/JSON `/api/v1/audit/export` |
+| Policy Engine (`OPAPolicyEngine` + Rego v1) | **Implemented (Phases 2, 4 & 6)** | OPA 1.4.2 (`infra/docker-compose.yml`), `policies/agentshield/authz.rego`, immutable `policy_versions`, atomic activate/rollback, Rego Diff Viewer, `/api/v1/policies/simulate`, `sandbox_runner` role rule, fail-closed outage handling |
 | Hardened Docker Tool Sandbox & Egress Proxy | **Implemented (Phase 4)** | `sandboxes/python-runner/` (UID `65532`, `--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, `--pids-limit`, SIGKILL timeout, unconditional removal), `SafeEgressProxy` (post-DNS IP blocklist, IP pinning + SNI, redirect re-validation), `CredentialBroker`, AST-validated `QuerySyntheticFinanceSQL` |
 | Governed MCP Adapter | **Implemented (Phase 4)** | Official MCP SDK (`mcp==1.30.0`) adapter (`GovernedMCPTool`) with runtime RFC 8785 SHA-256 manifest pinning against rug-pull mutations + admin tool kill-switch (`PATCH /api/v1/tools/{id}/enabled`) |
 | Bound HITL Approval Workflow & Notifications | **Implemented (Phase 5)** | Server-side `approvals` state machine (`202` pause, agent-scoped polling, RFC 8785 `binding_sha256`, TTL expiry `410`, separation of duties `403`, atomic single-use `APPROVED -> EXECUTING` lock `409`, mandatory pre-execution revalidation), `NotificationDispatcher` (mock, Resend authenticated-UI links, SSRF-guarded HMAC-SHA256 webhooks) |
 | Sample Agent Runtime (`MathBot`) | **Implemented (Phase 1)** | OpenAI Agents SDK (`openai-agents==0.30.0`) + zero-cost deterministic `ScriptedModel` + HTTP `GatewayToolClient` |
-| Enterprise Frontend (Next.js 16 / TS / Tailwind) | **6 Views Implemented (Phases 2 & 5)** | Overview, Approval Queue (`/approvals`), Agents & Keys, Tool Registry, Policies & Simulator, Audit History via allowlisted server-side proxy (`/api/control-plane`); remaining 5 views, SSE & Login UX in Phase 6 |
-| OpenTelemetry / Jaeger & Benchmarks | Not Started | Planned Phases 7–8 |
+| Enterprise Frontend Console (Next.js 16 / TS / Tailwind) | **All 11 Views Implemented (Phase 6)** | Overview, Live Activity SSE (`/activity`), Approval Queue (`/approvals`), Security Incidents (`/incidents`), Agents & Keys (`/agents`), Tool Registry (`/tools`), Policies & Simulator + Diff (`/policies`), Audit History + Export (`/audit`), Benchmarks (`/benchmarks`), System Config (`/settings`), Operator Login (`/login`), `HttpOnly` JWT cookie auth, strict CSP & HTTP security headers |
+| OpenTelemetry / Jaeger, CI Gates & Benchmarks | Not Started | Planned Phases 7–8 |

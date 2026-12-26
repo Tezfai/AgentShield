@@ -1,9 +1,23 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, Copy, KeyRound, Plus, ShieldOff } from "lucide-react";
+import {
+  Check,
+  Copy,
+  KeyRound,
+  PauseCircle,
+  PlayCircle,
+  Plus,
+  RefreshCw,
+  ShieldOff,
+} from "lucide-react";
 import { controlPlaneApi, ControlPlaneApiError } from "@/lib/api";
-import type { AgentRecord, CreateAgentResponse, ToolRecord } from "@/lib/types";
+import type {
+  AgentRecord,
+  CreateAgentResponse,
+  RotateAgentKeyResponse,
+  ToolRecord,
+} from "@/lib/types";
 import { DecisionBadge, formatTimestamp } from "@/components/Badges";
 
 export default function AgentsPage() {
@@ -18,6 +32,11 @@ export default function AgentsPage() {
   const [selectedTools, setSelectedTools] = useState<string[]>(["AddNumbers"]);
   const [submitting, setSubmitting] = useState(false);
   const [createdKey, setCreatedKey] = useState<CreateAgentResponse | null>(null);
+  const [rotatedKey, setRotatedKey] = useState<{
+    agentName: string;
+    response: RotateAgentKeyResponse;
+  } | null>(null);
+  const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const fetchAgentsAndTools = useCallback(async () => {
@@ -127,6 +146,46 @@ export default function AgentsPage() {
     }
   };
 
+  const handleRotateKey = async (agent: AgentRecord) => {
+    setBusyAgentId(agent.id);
+    setError(null);
+    setRotatedKey(null);
+    try {
+      const response = await controlPlaneApi.rotateAgentKey(agent.id, {
+        label: `rotated-${new Date().toISOString().slice(0, 10)}`,
+        revoke_existing: false,
+      });
+      setRotatedKey({ agentName: agent.name, response });
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof ControlPlaneApiError
+          ? `${err.errorCode}: ${err.message}`
+          : "Failed to rotate agent key.",
+      );
+    } finally {
+      setBusyAgentId(null);
+    }
+  };
+
+  const handleToggleStatus = async (agent: AgentRecord) => {
+    const nextStatus = agent.status === "active" ? "suspended" : "active";
+    setBusyAgentId(agent.id);
+    setError(null);
+    try {
+      await controlPlaneApi.updateAgentStatus(agent.id, nextStatus);
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof ControlPlaneApiError
+          ? `${err.errorCode}: ${err.message}`
+          : `Failed to set agent status to ${nextStatus}.`,
+      );
+    } finally {
+      setBusyAgentId(null);
+    }
+  };
+
   const handleCopyKey = async (key: string) => {
     try {
       await navigator.clipboard.writeText(key);
@@ -185,6 +244,43 @@ export default function AgentsPage() {
               id="btn-copy-api-key"
               type="button"
               onClick={() => void handleCopyKey(createdKey.initial_api_key)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 text-white rounded hover:bg-slate-800"
+            >
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {rotatedKey && (
+        <section className="bg-amber-50 border border-amber-300 rounded-lg p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-semibold text-amber-950">
+              <KeyRound className="w-4 h-4 text-amber-700" />
+              Rotated Agent API Key Issued for {rotatedKey.agentName} (
+              {rotatedKey.response.key_prefix}…)
+            </div>
+            <button
+              type="button"
+              onClick={() => setRotatedKey(null)}
+              className="text-xs text-amber-800 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+          <p className="text-xs text-amber-900">
+            Copy this replacement key now. Prior keys remain active until explicitly revoked so you
+            can cut over zero-downtime.
+          </p>
+          <div className="flex items-center gap-2">
+            <code className="flex-1 bg-white border border-amber-200 rounded px-3 py-2 font-mono text-xs text-slate-900 break-all">
+              {rotatedKey.response.api_key}
+            </code>
+            <button
+              id="btn-copy-rotated-api-key"
+              type="button"
+              onClick={() => void handleCopyKey(rotatedKey.response.api_key)}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 text-white rounded hover:bg-slate-800"
             >
               {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
@@ -297,7 +393,7 @@ export default function AgentsPage() {
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200 text-xs font-mono text-slate-500 uppercase">
                 <th className="px-4 py-2.5">Agent</th>
-                <th className="px-4 py-2.5">Status</th>
+                <th className="px-4 py-2.5">Status &amp; Lifecycle</th>
                 <th className="px-4 py-2.5">Roles</th>
                 <th className="px-4 py-2.5">Allowed Tools</th>
                 <th className="px-4 py-2.5">Issued Keys</th>
@@ -311,55 +407,102 @@ export default function AgentsPage() {
                   </td>
                 </tr>
               ) : (
-                agents.map((agent) => (
-                  <tr key={agent.id} className="align-top hover:bg-slate-50/70">
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-slate-900">{agent.name}</div>
-                      <div className="font-mono text-[11px] text-slate-500 mt-0.5">{agent.id}</div>
-                      {agent.description && (
-                        <div className="text-xs text-slate-600 mt-1">{agent.description}</div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      <DecisionBadge value={agent.status} />
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-700">
-                      {agent.roles.length > 0 ? agent.roles.join(", ") : "—"}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-700">
-                      {agent.allowed_tools.length > 0 ? agent.allowed_tools.join(", ") : "None (deny all)"}
-                    </td>
-                    <td className="px-4 py-3 space-y-1.5">
-                      {agent.keys.map((key) => (
-                        <div
-                          key={key.id}
-                          className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 text-xs"
-                        >
-                          <div>
-                            <div className="font-mono font-medium text-slate-800">
-                              {key.key_prefix}…
-                            </div>
-                            <div className="text-[11px] text-slate-500">
-                              Last used: {formatTimestamp(key.last_used_at)}
-                            </div>
-                          </div>
-                          {key.revoked_at ? (
-                            <DecisionBadge value="REVOKED" />
-                          ) : (
+                agents.map((agent) => {
+                  const isBusy = busyAgentId === agent.id;
+                  return (
+                    <tr key={agent.id} className="align-top hover:bg-slate-50/70">
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900">{agent.name}</div>
+                        <div className="font-mono text-[11px] text-slate-500 mt-0.5">
+                          {agent.id}
+                        </div>
+                        {agent.description && (
+                          <div className="text-xs text-slate-600 mt-1">{agent.description}</div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 space-y-2">
+                        <div>
+                          <DecisionBadge value={agent.status} />
+                        </div>
+                        {agent.status !== "revoked" && (
+                          <div className="flex flex-wrap gap-1.5">
                             <button
                               type="button"
-                              onClick={() => void handleRevokeKey(agent.id, key.id)}
-                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 rounded hover:bg-red-100"
+                              disabled={isBusy}
+                              onClick={() => void handleToggleStatus(agent)}
+                              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border disabled:opacity-50 ${
+                                agent.status === "active"
+                                  ? "bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100"
+                                  : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                              }`}
                             >
-                              <ShieldOff className="w-3 h-3" />
-                              Revoke
+                              {agent.status === "active" ? (
+                                <>
+                                  <PauseCircle className="w-3 h-3" />
+                                  Suspend
+                                </>
+                              ) : (
+                                <>
+                                  <PlayCircle className="w-3 h-3" />
+                                  Activate
+                                </>
+                              )}
                             </button>
-                          )}
-                        </div>
-                      ))}
-                    </td>
-                  </tr>
-                ))
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleRotateKey(agent)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 disabled:opacity-50"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              Rotate Key
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-700">
+                        {agent.roles.length > 0 ? agent.roles.join(", ") : "—"}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-700">
+                        {agent.allowed_tools.length > 0
+                          ? agent.allowed_tools.join(", ")
+                          : "None (deny all)"}
+                      </td>
+                      <td className="px-4 py-3 space-y-1.5">
+                        {agent.keys.map((key) => (
+                          <div
+                            key={key.id}
+                            className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 text-xs"
+                          >
+                            <div>
+                              <div className="font-mono font-medium text-slate-800">
+                                {key.key_prefix}…
+                                <span className="ml-1.5 text-[10px] font-normal text-slate-500">
+                                  ({key.label})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                Last used: {formatTimestamp(key.last_used_at)}
+                              </div>
+                            </div>
+                            {key.revoked_at ? (
+                              <DecisionBadge value="REVOKED" />
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleRevokeKey(agent.id, key.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 rounded hover:bg-red-100"
+                              >
+                                <ShieldOff className="w-3 h-3" />
+                                Revoke
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

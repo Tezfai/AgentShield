@@ -405,3 +405,29 @@ class Approval(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now, onupdate=_utc_now
     )
+
+
+class BenchmarkRun(Base):
+    """Persisted metadata and measured metrics for reproducible benchmark runs."""
+
+    __tablename__ = "benchmark_runs"
+    __table_args__ = (
+        CheckConstraint("split IN ('dev', 'held_out')", name="benchmark_split_valid"),
+        CheckConstraint(
+            "defense_mode IN ('M1', 'M2', 'M3', 'M4')",
+            name="benchmark_defense_mode_valid",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    suite_name: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    split: Mapped[str] = mapped_column(String(16), nullable=False)
+    defense_mode: Mapped[str] = mapped_column(String(8), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    policy_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    config_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    metrics_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    artifact_path: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utc_now
+    )
