@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentshield.audit.service import AuditService
 from agentshield.auth.agent_auth import AgentAuthError, verify_agent_credentials
 from agentshield.config.settings import Settings
+from agentshield.credentials.broker import CredentialScopeError
 from agentshield.db.models import ExecutionRun, IdempotencyRecord, Tool
 from agentshield.gateway.canonicalizer import (
     CanonicalizationError,
@@ -32,7 +33,15 @@ from agentshield.policy.interface import (
     ToolPolicyResource,
 )
 from agentshield.redaction.redactor import RedactionPipeline
+from agentshield.sandbox.docker_executor import (
+    SandboxExecutionError,
+    SandboxTimeoutError,
+    SandboxUnavailableError,
+)
+from agentshield.sandbox.egress_proxy import SSRFBlockedError
+from agentshield.tools.mcp_adapter import MCPManifestMismatchError
 from agentshield.tools.registry import ToolRegistry
+from agentshield.tools.sql_tool import SQLValidationError
 
 IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
@@ -466,7 +475,7 @@ class GatewayService:
             validated_output = runtime_tool.output_model.model_validate(
                 raw_output_model.model_dump(mode="json")
             )
-        except TimeoutError as exc:
+        except (TimeoutError, SandboxTimeoutError) as exc:
             await self._persist_audit_or_fail_closed(
                 session,
                 trace_id=resolved_trace_id,
@@ -477,7 +486,7 @@ class GatewayService:
                 actor_id=f"agent:{agent.name}",
                 tool_name=db_tool.name,
                 policy_version_id=decision.policy_version,
-                matched_rule_ids=decision.matched_rule_ids,
+                matched_rule_ids=[*decision.matched_rule_ids, "RULE_SANDBOX_TIMEOUT_KILLED"],
                 payload={
                     "request_id": request_id,
                     "run_id": str(run.id),
@@ -490,11 +499,151 @@ class GatewayService:
                 trace_id=resolved_trace_id,
                 decision="DENY",
                 error_code="TOOL_EXECUTION_TIMEOUT",
-                message="Tool execution timed out",
-                matched_rule_ids=decision.matched_rule_ids,
+                message="Tool execution timed out and was terminated",
+                matched_rule_ids=[*decision.matched_rule_ids, "RULE_SANDBOX_TIMEOUT_KILLED"],
                 policy_version=decision.policy_version,
             ) from exc
-        except Exception as exc:
+        except SSRFBlockedError as exc:
+            await self._persist_audit_or_fail_closed(
+                session,
+                trace_id=resolved_trace_id,
+                event_type="SSRF_BLOCKED",
+                decision="DENY",
+                outcome="DENIED",
+                agent_id=agent.id,
+                actor_id=f"agent:{agent.name}",
+                tool_name=db_tool.name,
+                policy_version_id=decision.policy_version,
+                matched_rule_ids=[exc.reason_code],
+                payload={
+                    "request_id": request_id,
+                    "run_id": str(run.id),
+                    "args_sha256": args_sha256,
+                    "reason": exc.message,
+                },
+            )
+            raise GatewayError(
+                status_code=403,
+                trace_id=resolved_trace_id,
+                decision="DENY",
+                error_code="SSRF_BLOCKED",
+                message=exc.message,
+                matched_rule_ids=[exc.reason_code],
+                policy_version=decision.policy_version,
+            ) from exc
+        except SQLValidationError as exc:
+            await self._persist_audit_or_fail_closed(
+                session,
+                trace_id=resolved_trace_id,
+                event_type="SQL_VALIDATION_DENIED",
+                decision="DENY",
+                outcome="DENIED",
+                agent_id=agent.id,
+                actor_id=f"agent:{agent.name}",
+                tool_name=db_tool.name,
+                policy_version_id=decision.policy_version,
+                matched_rule_ids=[exc.reason_code],
+                payload={
+                    "request_id": request_id,
+                    "run_id": str(run.id),
+                    "args_sha256": args_sha256,
+                    "reason": exc.message,
+                },
+            )
+            raise GatewayError(
+                status_code=422,
+                trace_id=resolved_trace_id,
+                decision="DENY",
+                error_code="SQL_VALIDATION_DENIED",
+                message=exc.message,
+                matched_rule_ids=[exc.reason_code],
+                policy_version=decision.policy_version,
+            ) from exc
+        except MCPManifestMismatchError as exc:
+            await self._persist_audit_or_fail_closed(
+                session,
+                trace_id=resolved_trace_id,
+                event_type="MCP_MANIFEST_MISMATCH",
+                decision="DENY",
+                outcome="DENIED",
+                agent_id=agent.id,
+                actor_id=f"agent:{agent.name}",
+                tool_name=db_tool.name,
+                policy_version_id=decision.policy_version,
+                matched_rule_ids=["RULE_MCP_MANIFEST_MUTATION_DETECTED"],
+                payload={
+                    "request_id": request_id,
+                    "run_id": str(run.id),
+                    "server_name": exc.server_name,
+                    "expected_sha256": exc.expected_sha256,
+                    "actual_sha256": exc.actual_sha256,
+                    "reason": exc.reason,
+                },
+            )
+            raise GatewayError(
+                status_code=403,
+                trace_id=resolved_trace_id,
+                decision="DENY",
+                error_code="MCP_MANIFEST_MISMATCH",
+                message=exc.reason,
+                matched_rule_ids=["RULE_MCP_MANIFEST_MUTATION_DETECTED"],
+                policy_version=decision.policy_version,
+            ) from exc
+        except CredentialScopeError as exc:
+            await self._persist_audit_or_fail_closed(
+                session,
+                trace_id=resolved_trace_id,
+                event_type="CREDENTIAL_SCOPE_DENIED",
+                decision="DENY",
+                outcome="DENIED",
+                agent_id=agent.id,
+                actor_id=f"agent:{agent.name}",
+                tool_name=db_tool.name,
+                policy_version_id=decision.policy_version,
+                matched_rule_ids=["RULE_CREDENTIAL_SCOPE_DENIED"],
+                payload={
+                    "request_id": request_id,
+                    "run_id": str(run.id),
+                    "reason": str(exc),
+                },
+            )
+            raise GatewayError(
+                status_code=403,
+                trace_id=resolved_trace_id,
+                decision="DENY",
+                error_code="CREDENTIAL_SCOPE_DENIED",
+                message="Tool credential scope request denied fail-closed",
+                matched_rule_ids=["RULE_CREDENTIAL_SCOPE_DENIED"],
+                policy_version=decision.policy_version,
+            ) from exc
+        except SandboxUnavailableError as exc:
+            await self._persist_audit_or_fail_closed(
+                session,
+                trace_id=resolved_trace_id,
+                event_type="SANDBOX_UNAVAILABLE",
+                decision="DENY",
+                outcome="EXECUTION_ERROR",
+                agent_id=agent.id,
+                actor_id=f"agent:{agent.name}",
+                tool_name=db_tool.name,
+                policy_version_id=decision.policy_version,
+                matched_rule_ids=["SYSTEM_SANDBOX_FAIL_CLOSED"],
+                payload={
+                    "request_id": request_id,
+                    "run_id": str(run.id),
+                    "error": str(exc),
+                },
+            )
+            raise GatewayError(
+                status_code=503,
+                trace_id=resolved_trace_id,
+                decision="DENY",
+                error_code="SANDBOX_UNAVAILABLE",
+                message="Isolated sandbox runtime unavailable; request failed closed",
+                matched_rule_ids=["SYSTEM_SANDBOX_FAIL_CLOSED"],
+                policy_version=decision.policy_version,
+            ) from exc
+        except (SandboxExecutionError, Exception) as exc:
             await self._persist_audit_or_fail_closed(
                 session,
                 trace_id=resolved_trace_id,
@@ -511,6 +660,7 @@ class GatewayService:
                     "run_id": str(run.id),
                     "args_sha256": args_sha256,
                     "error_type": type(exc).__name__,
+                    "error_summary": str(exc)[:256],
                 },
             )
             raise GatewayError(

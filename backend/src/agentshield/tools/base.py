@@ -26,6 +26,7 @@ class BaseTool[InputT: BaseModel, OutputT: BaseModel](abc.ABC):
     side_effect_type: SideEffectType = "read_only"
     output_sensitivity: SensitivityLevel = "public"
     sandbox_profile: str = "restricted"
+    required_credential_scopes: tuple[str, ...] = ()
     input_model: type[InputT]
     output_model: type[OutputT]
 

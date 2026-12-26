@@ -74,13 +74,18 @@ class RedactionPipeline:
     """Scrubs registered secrets, sensitive field names, and secret/PII value patterns."""
 
     def __init__(self, runtime_secrets: Iterable[str] | None = None) -> None:
+        self._secret_set: set[str] = {
+            s for s in (runtime_secrets or ()) if isinstance(s, str) and len(s) >= 8
+        }
         self._runtime_secrets: tuple[str, ...] = tuple(
-            sorted(
-                {s for s in (runtime_secrets or ()) if isinstance(s, str) and len(s) >= 8},
-                key=len,
-                reverse=True,
-            )
+            sorted(self._secret_set, key=len, reverse=True)
         )
+
+    def register_secret(self, secret: str) -> None:
+        """Register an additional runtime secret for exact-match scrubbing."""
+        if isinstance(secret, str) and len(secret) >= 8 and secret not in self._secret_set:
+            self._secret_set.add(secret)
+            self._runtime_secrets = tuple(sorted(self._secret_set, key=len, reverse=True))
 
     def redact_string(self, text: str) -> str:
         result = text

@@ -42,6 +42,7 @@ from agentshield.api.schemas import (
     RotateAgentKeyResponse,
     ToolResponse,
     UpdateAgentStatusRequest,
+    UpdateToolEnabledRequest,
 )
 from agentshield.audit.service import AuditService
 from agentshield.auth.admin_auth import (
@@ -56,6 +57,7 @@ from agentshield.auth.admin_auth import (
 )
 from agentshield.auth.agent_auth import AdminAuthError, generate_agent_key
 from agentshield.config.settings import Settings, get_settings
+from agentshield.credentials.broker import CredentialBroker, build_default_credential_broker
 from agentshield.db.models import AdminUser, Agent, AgentKey, AuditLog, PolicyVersion, Tool
 from agentshield.db.session import DatabaseManager
 from agentshield.gateway.canonicalizer import (
@@ -84,6 +86,8 @@ from agentshield.policy.service import (
     format_version_label,
 )
 from agentshield.redaction.redactor import RedactionPipeline
+from agentshield.sandbox.docker_executor import DockerSandboxExecutor
+from agentshield.sandbox.egress_proxy import SafeEgressProxy
 from agentshield.tools.builtin import create_default_tool_registry
 from agentshield.tools.registry import ToolRegistry
 
@@ -186,12 +190,25 @@ def create_app(
     settings: Settings | None = None,
     policy_engine: PolicyEngine | None = None,
     tool_registry: ToolRegistry | None = None,
+    sandbox_executor: DockerSandboxExecutor | None = None,
+    egress_proxy: SafeEgressProxy | None = None,
+    credential_broker: CredentialBroker | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI AgentShield Control Plane instance."""
     resolved_settings = settings or get_settings()
-    resolved_registry = tool_registry or create_default_tool_registry()
-    resolved_policy: PolicyEngine = policy_engine or build_default_policy_engine(resolved_settings)
     redactor = RedactionPipeline(runtime_secrets=resolved_settings.registered_runtime_secrets())
+    resolved_broker = credential_broker or build_default_credential_broker(
+        resolved_settings, redactor
+    )
+    resolved_sandbox = sandbox_executor or DockerSandboxExecutor(resolved_settings)
+    resolved_egress = egress_proxy or SafeEgressProxy(resolved_settings)
+    resolved_registry = tool_registry or create_default_tool_registry(
+        settings=resolved_settings,
+        sandbox_executor=resolved_sandbox,
+        egress_proxy=resolved_egress,
+        credential_broker=resolved_broker,
+    )
+    resolved_policy: PolicyEngine = policy_engine or build_default_policy_engine(resolved_settings)
     audit_service = AuditService(redactor=redactor)
     db_manager = DatabaseManager(resolved_settings)
     policy_service = PolicyService(
@@ -218,6 +235,7 @@ def create_app(
         try:
             yield
         finally:
+            await resolved_sandbox.aclose()
             await close_policy_engine(resolved_policy)
             await db_manager.close()
 
@@ -236,6 +254,9 @@ def create_app(
     application.state.policy_service = policy_service
     application.state.audit_service = audit_service
     application.state.gateway_service = gateway_service
+    application.state.sandbox_executor = resolved_sandbox
+    application.state.egress_proxy = resolved_egress
+    application.state.credential_broker = resolved_broker
 
     application.add_middleware(
         CORSMiddleware,
@@ -511,6 +532,10 @@ def create_app(
                                 "VALIDATION_DENIED",
                                 "QUOTA_EXCEEDED",
                                 "RUN_HIJACK_DENIED",
+                                "SSRF_BLOCKED",
+                                "SQL_VALIDATION_DENIED",
+                                "MCP_MANIFEST_MISMATCH",
+                                "CREDENTIAL_SCOPE_DENIED",
                             ]
                         )
                     )
@@ -839,6 +864,52 @@ def create_app(
             )
             for t in result.scalars().all()
         ]
+
+    @application.patch(
+        "/api/v1/tools/{tool_id}/enabled",
+        response_model=ToolResponse,
+        tags=["tools"],
+    )
+    async def update_tool_enabled(
+        tool_id: uuid.UUID,
+        payload: UpdateToolEnabledRequest,
+        session: SessionDep,
+        principal: SecurityAdminDep,
+    ) -> ToolResponse:
+        res = await session.execute(select(Tool).where(Tool.id == tool_id))
+        tool_row = res.scalar_one_or_none()
+        if tool_row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool not found")
+
+        previous = tool_row.enabled
+        tool_row.enabled = payload.enabled
+        await session.flush()
+        await audit_service.append_event(
+            session,
+            trace_id=uuid.uuid4().hex,
+            event_type="TOOL_STATUS_UPDATED",
+            decision="ALLOW",
+            outcome="SUCCESS",
+            actor_id=principal.actor_id,
+            tool_name=tool_row.name,
+            matched_rule_ids=["RBAC_SECURITY_ADMIN"],
+            payload={"previous_enabled": previous, "new_enabled": payload.enabled},
+        )
+        await session.commit()
+        return ToolResponse(
+            id=tool_row.id,
+            name=tool_row.name,
+            version=tool_row.version,
+            description=tool_row.description,
+            transport=tool_row.transport,
+            risk_tier=tool_row.risk_tier,
+            side_effect_type=tool_row.side_effect_type,
+            sandbox_profile=tool_row.sandbox_profile,
+            manifest_sha256=tool_row.manifest_sha256,
+            enabled=tool_row.enabled,
+            input_schema=dict(tool_row.input_schema),
+            output_schema=dict(tool_row.output_schema),
+        )
 
     @application.get(
         "/api/v1/policies",

@@ -10,12 +10,12 @@ This document records the core architectural and technology decisions for AgentS
 |---|---|---|
 | [ADR-001](#adr-001-policy-engine--opa-rego-primary-with-pluggable-interface) | Policy Engine: OPA (Rego) Primary with Pluggable Interface | **Implemented (Phase 2 — OPA 1.4.2 + Rego v1)** |
 | [ADR-002](#adr-002-agent-orchestration--openai-agents-sdk-with-deterministic-scripted-harness) | Agent Orchestration: OpenAI Agents SDK + Deterministic Scripted Harness | **Implemented (Phase 1)** |
-| [ADR-003](#adr-003-control-plane--data-plane-topology--hardened-docker-sandbox-isolation) | Control/Data Plane Topology & Hardened Docker Sandbox Isolation | Accepted (Gateway boundary Phase 1; Sandbox Phase 4) |
-| [ADR-004](#adr-004-persistence--postgresql-16--sqlalchemy-2x--alembic-single-authoritative-model) | Persistence: PostgreSQL 16 + SQLAlchemy 2.x + Alembic & Single Authoritative Policy Model | **Implemented (Phases 1–2)** |
+| [ADR-003](#adr-003-control-plane--data-plane-topology--hardened-docker-sandbox-isolation) | Control/Data Plane Topology & Hardened Docker Sandbox Isolation | **Implemented (Gateway Phase 1; Hardened Docker Sandbox & Egress Proxy Phase 4)** |
+| [ADR-004](#adr-004-persistence--postgresql-16--sqlalchemy-2x--alembic-single-authoritative-model) | Persistence: PostgreSQL 16 + SQLAlchemy 2.x + Alembic & Single Authoritative Policy Model | **Implemented (Phases 1–4)** |
 | [ADR-005](#adr-005-identity--auth--peppered-hmac-agent-keys--oidcjwt-admin-rbac) | Identity & Auth: Peppered HMAC/JWT Agent Keys + Pluggable OIDC/Auth0 Admin RBAC | **Implemented (Phases 1 & 3)** |
 | [ADR-006](#adr-006-frontend--nextjs-app-router--typescript--tailwind-css--rest--sse) | Frontend: Next.js App Router + TypeScript + Tailwind CSS + Typed REST & SSE | **Initial 5 Views Implemented (Phase 2); Full Console Phase 6** |
 | [ADR-007](#adr-007-security-first-phase-sequencing--identity--default-deny-foundation-early) | Security-First Phase Sequencing: Identity & Default-Deny Mediation in Phase 1 | **Implemented (Phase 1)** |
-| [ADR-008](#adr-008-observability-notifications-redis-mcp--external-tracing-boundaries) | Observability (OTel/Jaeger), Notifications (Resend/Webhooks), Defer Redis & External SaaS Tracing, Governed MCP | Accepted (Phases 4–7) |
+| [ADR-008](#adr-008-observability-notifications-redis-mcp--external-tracing-boundaries) | Observability (OTel/Jaeger), Notifications (Resend/Webhooks), Defer Redis & External SaaS Tracing, Governed MCP | **MCP Pinning Implemented (Phase 4); Notifications Phase 5; OTel Phase 7** |
 | [ADR-009](#adr-009-reproducible-security-benchmarking--synthetic-enterprise-suite--agentdojo-adapter) | Security Evaluation: Synthetic Enterprise Suite (Dev/Held-Out Split) + AgentDojo Adapter | Accepted (Target Phase 8) |
 
 ---
@@ -42,7 +42,7 @@ This document records the core architectural and technology decisions for AgentS
 
 ## ADR-003: Control Plane / Data Plane Topology & Hardened Docker Sandbox Isolation
 
-- **Status:** Accepted (Gateway HTTP boundary Phase 1; Sandbox Phase 4)
+- **Status:** Implemented (Gateway HTTP boundary Phase 1; Hardened Docker Sandbox & Egress Proxy Phase 4)
 - **Context:** Mounting raw `/var/run/docker.sock` directly into a web control plane grants host-root equivalence, and per-call container cold starts introduce measurable overhead compared to in-process calls.
 - **Decision:**
   - Use a local-first modular monolith for the Control Plane (`FastAPI + PostgreSQL 16 + OPA 1.4.2`) rather than premature microservices.

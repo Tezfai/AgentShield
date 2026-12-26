@@ -22,6 +22,10 @@ TEST_MIGRATOR_DB_URL = (
     "postgresql+asyncpg://agentshield_migrator:agentshield_local_migrator_dev"
     "@127.0.0.1:5432/agentshield_test"
 )
+TEST_READONLY_DB_URL = (
+    "postgresql+asyncpg://agentshield_readonly:agentshield_local_readonly_dev"
+    "@127.0.0.1:5432/agentshield_test"
+)
 TEST_ADMIN_TOKEN = "test-bootstrap-admin-token-0123456789abcdef"
 TEST_PEPPER = "test-agent-key-pepper-0123456789abcdef0123456789abcdef"
 
@@ -31,6 +35,7 @@ def make_test_settings(*, opa_url: str = "http://127.0.0.1:8181") -> Settings:
         app_env="test",
         database_url=SecretStr(TEST_APP_DB_URL),
         database_migration_url=SecretStr(TEST_MIGRATOR_DB_URL),
+        readonly_database_url=SecretStr(TEST_READONLY_DB_URL),
         agent_key_pepper=SecretStr(TEST_PEPPER),
         admin_bootstrap_token=SecretStr(TEST_ADMIN_TOKEN),
         policy_engine="opa",

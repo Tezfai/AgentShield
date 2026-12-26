@@ -324,3 +324,21 @@ class AuditCheckpoint(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utc_now
     )
+
+
+class SyntheticFinanceRecord(Base):
+    """Controlled synthetic enterprise finance ledger queried strictly via read-only SQL tool."""
+
+    __tablename__ = "synthetic_finance_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    invoice_code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    department: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    vendor_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="approved")
+    fiscal_quarter: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utc_now
+    )

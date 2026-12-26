@@ -9,14 +9,15 @@
 
 ## Project Status
 
-**Current Milestone:** **Phase 3 Complete — Hardened Auth & RBAC, Quotas, Idempotency, Session Taint Tracking & Signed Audit Checkpoints.**
+**Current Milestone:** **Phase 4 Complete — Hardened Docker Tool Sandbox, Control-Plane Credential Broker, SSRF-Guarded Egress Proxy, AST-Validated Read-Only SQL Tool & Governed MCP Adapter (SHA-256 Manifest Pinning).**
 
-- **Control Plane & Persistence:** FastAPI async API, PostgreSQL 16 (`infra/docker-compose.yml`) with separate migration (`agentshield_migrator`) and least-privilege runtime (`agentshield_app`) roles, Alembic migrations (`0001`–`0003`), strict Pydantic v2 validation, RFC 8785 JSON canonicalizer, and pre-persistence `RedactionPipeline`.
+- **Control Plane & Persistence:** FastAPI async API, PostgreSQL 16 (`infra/docker-compose.yml`) with separate migration (`agentshield_migrator`), restricted runtime (`agentshield_app`), and read-only SQL (`agentshield_readonly`) roles, Alembic migrations (`0001`–`0004`), strict Pydantic v2 validation, RFC 8785 JSON canonicalizer, and pre-persistence `RedactionPipeline`.
 - **Agent Identity, Admin RBAC & Key Lifecycle:** Rotatable, expirable, revocable 256-bit peppered HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` spoofing defense, salted `scrypt` + HS256 local JWT & pluggable Auth0 OIDC RS256 JWKS admin auth with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`), and OpenAI Agents SDK sample harness (`MathBot`).
 - **Deterministic Policy Engine & Taint Tracking:** Hardened OPA 1.4.2 (`openpolicyagent/opa:1.4.2-static`) enforcing Rego v1 default-deny tri-state decisions (`ALLOW` / `DENY` / `REQUIRE_APPROVAL`), immutable `policy_versions`, isolated draft compilation & dry-run simulation, atomic activation/rollback, server-side `ExecutionRun` taint propagation blocking multi-step exfiltration, `Idempotency-Key` anti-replay/conflict (`409`), and PostgreSQL sliding-window rate/token quotas (`429`).
+- **Sandbox Isolation, Credential Broker, SSRF Egress, SQL AST & Governed MCP:** Ephemeral hardened Docker tool runner (`sandboxes/python-runner/`, `--network=none`, `--read-only`, `--cap-drop=ALL`, non-root UID `65532`, `--pids-limit`, CPU/RAM caps, SIGKILL timeout + guaranteed removal), Control-Plane `CredentialBroker` with automatic secret redaction, `SafeEgressProxy` (default-deny host allowlist, post-DNS IPv4/IPv6/mapped-IP blocklist, IP pinning + SNI, redirect hop re-validation), `sqlglot` AST-validated read-only SQL tool (`QuerySyntheticFinanceSQL`), and official MCP SDK adapter (`GovernedMCPTool`) with runtime RFC 8785 SHA-256 manifest pinning against rug-pull mutations + tool kill-switch.
 - **Tamper-Evident Auditing:** Append-only `audit_logs` and HMAC-SHA256 signed `audit_checkpoints` enforced by both PostgreSQL role revocation (`REVOKE UPDATE, DELETE`) and immutability triggers, advisory-locked SHA-256 hash chain, and `/api/v1/audit/verify`.
 - **Enterprise Frontend Console:** Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS 4 console covering Overview, Agents & Keys, Tool Registry, Policies & Simulator, and Audit History via an allowlisted server-side API proxy.
-- **Upcoming:** Hardened Docker tool sandboxing & MCP (Phase 4), cryptographically bound HITL approval workflows (Phase 5), remaining console views & SSE (Phase 6), OpenTelemetry/Jaeger & CI gates (Phase 7), and reproducible security benchmarks (Phase 8).
+- **Upcoming:** Cryptographically bound HITL approval workflows (Phase 5), remaining console views & SSE (Phase 6), OpenTelemetry/Jaeger & CI gates (Phase 7), and reproducible security benchmarks (Phase 8).
 
 ---
 
@@ -59,10 +60,13 @@ Prerequisites: **Python 3.12+**, **`uv`**, **Node.js 22+**, and **Docker Compose
 # 1. Start local PostgreSQL 16 (127.0.0.1:5432) and OPA 1.4.2 (127.0.0.1:8181)
 docker compose -f infra/docker-compose.yml up -d
 
-# 2. Run Rego v1 policy unit tests
+# 2. Build the hardened ephemeral Python tool sandbox image
+docker build -t agentshield-python-sandbox:local sandboxes/python-runner
+
+# 3. Run Rego v1 policy unit tests
 docker run --rm -v "$PWD/policies:/policies:ro" openpolicyagent/opa:1.4.2-static test /policies -v
 
-# 3. Install locked backend dependencies & apply Alembic migrations (dev + test DBs)
+# 4. Install locked backend dependencies & apply Alembic migrations (dev + test DBs)
 cd backend && uv sync --extra dev
 uv run alembic upgrade head
 DATABASE_MIGRATION_URL="postgresql+asyncpg://agentshield_migrator:agentshield_local_migrator_dev@127.0.0.1:5432/agentshield_test" \

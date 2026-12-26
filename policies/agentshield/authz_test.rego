@@ -125,3 +125,36 @@ test_deny_inactive_agent if {
 	res.effect == "DENY"
 	"RULE_AGENT_INACTIVE" in res.matched_rule_ids
 }
+
+test_deny_sandbox_python_without_role if {
+	sandbox_req := object.union(base_input, {
+		"agent": object.union(base_input.agent, {
+			"allowed_tools": ["RunSandboxedPython"],
+			"roles": ["analyst"],
+		}),
+		"tool": object.union(base_input.tool, {
+			"name": "RunSandboxedPython",
+			"risk_tier": "high",
+		}),
+		"canonical_args": {"code": "result = 1 + 1"},
+	})
+	res := authz.decision with input as sandbox_req
+	res.effect == "DENY"
+	"RULE_SANDBOX_ROLE_REQUIRED" in res.matched_rule_ids
+}
+
+test_allow_sandbox_python_with_role if {
+	sandbox_req := object.union(base_input, {
+		"agent": object.union(base_input.agent, {
+			"allowed_tools": ["RunSandboxedPython"],
+			"roles": ["sandbox_runner"],
+		}),
+		"tool": object.union(base_input.tool, {
+			"name": "RunSandboxedPython",
+			"risk_tier": "high",
+		}),
+		"canonical_args": {"code": "result = 1 + 1"},
+	})
+	res := authz.decision with input as sandbox_req
+	res.effect == "ALLOW"
+}

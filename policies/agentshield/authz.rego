@@ -48,6 +48,11 @@ deny_rules contains "RULE_CATALOG_LIMIT_EXCEEDED" if {
 	input.canonical_args.limit > 10
 }
 
+deny_rules contains "RULE_SANDBOX_ROLE_REQUIRED" if {
+	input.tool.name == "RunSandboxedPython"
+	not ("sandbox_runner" in input.agent.roles)
+}
+
 # ------------------------------------------------------------------------------
 # Human-in-the-Loop (HITL) approval rules (evaluated when no DENY rule triggers)
 # ------------------------------------------------------------------------------
