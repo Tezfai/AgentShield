@@ -44,8 +44,6 @@ AgentShield mediates, governs, and audits AI agents interacting with external to
 | Document | Purpose |
 |---|---|
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Control Plane / Data Plane architecture, trust boundaries, sequence diagrams, data model, and API contracts. |
-| [`DECISIONS.md`](DECISIONS.md) | Architectural Decision Records (`ADR-001`–`ADR-009`), alternatives evaluated, and tradeoffs. |
-| [`ROADMAP.md`](ROADMAP.md) | Phased implementation milestones, dependencies, and verification criteria. |
 | [`THREAT_MODEL.md`](THREAT_MODEL.md) | Assets, trust boundaries, attacker profiles, 14 threat scenarios, mitigations, and residual risks. |
 | [`SECURITY.md`](SECURITY.md) | Implemented & planned security controls, honest mechanism limitations, incident response, and responsible testing rules. |
 | [`BENCHMARK.md`](BENCHMARK.md) | Evaluation methodology, 4 defense configurations, metric formulas, `dev`/`held_out` split, and results registry. |

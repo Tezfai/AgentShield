@@ -30,10 +30,22 @@ service-account*.json
 # ------------------------------------------------------------------------------
 # Local Working Notes & Uncommitted Specs
 # ------------------------------------------------------------------------------
+/*.md
+!/README.md
+!/ARCHITECTURE.md
+!/BENCHMARK.md
+!/SECURITY.md
+!/THREAT_MODEL.md
 ARCHITECTURE_GUIDE.md
+TECH_STACK.md
+PROJECT_INITIALIZATION.md
 AGENTS.md
 JOURNAL.md
-TECH_STACK.md
+DECISIONS.md
+ROADMAP.md
+INTEGRATIONS.md
+BENCHMARK_PLAN.md
+*.private.md
 
 # ------------------------------------------------------------------------------
 # Python

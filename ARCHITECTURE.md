@@ -227,8 +227,6 @@ Built with **Next.js 16 (App Router), React 19, TypeScript (strict), Tailwind CS
 ```text
 agentshield/
 ├── ARCHITECTURE.md            # System architecture, diagrams, trust boundaries & data model
-├── ROADMAP.md                 # Phased milestones, dependencies & acceptance criteria
-├── DECISIONS.md               # Architectural Decision Records (ADRs)
 ├── BENCHMARK.md               # Evaluation methodology & measured results
 ├── THREAT_MODEL.md            # Assets, trust boundaries, threats & mitigations
 ├── SECURITY.md                # Security controls, limitations & responsible testing
@@ -272,7 +270,7 @@ agentshield/
 
 | Component | Status | Notes |
 |---|---|---|
-| Core technical & security documentation | **Completed** | `ARCHITECTURE.md`, `DECISIONS.md`, `THREAT_MODEL.md`, `SECURITY.md`, `BENCHMARK.md`, `ROADMAP.md` |
+| Core technical & security documentation | **Completed** | `ARCHITECTURE.md`, `THREAT_MODEL.md`, `SECURITY.md`, `BENCHMARK.md` |
 | Control Plane API & PostgreSQL 16 + Alembic | **Implemented (Phases 1–6)** | FastAPI app (`backend/`), `infra/docker-compose.yml`, migrator vs. restricted `agentshield_app` & `agentshield_readonly` roles, migrations `0001`–`0006` (incl. append-only `benchmark_runs`) |
 | Agent Identity & Admin RBAC | **Implemented (Phases 1, 3, 5–6)** | Rotatable/expirable/revocable HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` mismatch defense, salted `scrypt` + HS256 JWT (`HttpOnly; SameSite=Lax` console cookie) & pluggable Auth0 OIDC RS256 JWKS with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`) |
 | Idempotency, Quotas & Session Taint Tracking | **Implemented (Phases 3 & 5)** | `Idempotency-Key` deduplication (`200` + `202` approvals) & `409` conflict guard, PostgreSQL sliding-window rate/token quotas (`429`), server-side `ExecutionRun` taint propagation & cross-agent run-hijack blocking |
