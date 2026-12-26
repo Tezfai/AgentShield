@@ -9,6 +9,7 @@ import { DecisionBadge } from "@/components/Badges";
 export default function ToolsPage() {
   const [tools, setTools] = useState<ToolRecord[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,13 +42,30 @@ export default function ToolsPage() {
     };
   }, []);
 
+  async function handleToggleEnabled(tool: ToolRecord) {
+    setTogglingId(tool.id);
+    setError(null);
+    try {
+      const updated = await controlPlaneApi.updateToolEnabled(tool.id, !tool.enabled);
+      setTools((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    } catch (err: unknown) {
+      setError(
+        err instanceof ControlPlaneApiError
+          ? `${err.errorCode}: ${err.message}`
+          : "Failed to update tool status.",
+      );
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-semibold tracking-tight text-slate-900">Tool Registry</h1>
         <p className="text-sm text-slate-600 mt-1">
           All callable actions registered in AgentShield with pinned SHA-256 manifests, risk tiers,
-          and strict Pydantic JSON schemas.
+          sandbox profiles, strict Pydantic JSON schemas, and instant kill-switch controls.
         </p>
       </div>
 
@@ -71,7 +89,7 @@ export default function ToolsPage() {
                 <th className="px-4 py-2.5">Side Effect</th>
                 <th className="px-4 py-2.5">Transport</th>
                 <th className="px-4 py-2.5">Manifest SHA-256</th>
-                <th className="px-4 py-2.5">State</th>
+                <th className="px-4 py-2.5">State / Kill-Switch</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -84,6 +102,7 @@ export default function ToolsPage() {
               ) : (
                 tools.map((tool) => {
                   const isOpen = expandedId === tool.id;
+                  const busy = togglingId === tool.id;
                   return (
                     <tr key={tool.id} className="hover:bg-slate-50/70 align-top">
                       <td className="px-4 py-3">
@@ -155,7 +174,21 @@ export default function ToolsPage() {
                             {tool.manifest_sha256.slice(0, 16)}…
                           </td>
                           <td className="px-4 py-3">
-                            <DecisionBadge value={tool.enabled ? "ACTIVE" : "REVOKED"} />
+                            <div className="flex items-center gap-2">
+                              <DecisionBadge value={tool.enabled ? "ACTIVE" : "REVOKED"} />
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleToggleEnabled(tool)}
+                                className={`px-2 py-0.5 rounded text-[11px] font-medium border disabled:opacity-50 ${
+                                  tool.enabled
+                                    ? "border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                                    : "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                }`}
+                              >
+                                {busy ? "..." : tool.enabled ? "Disable" : "Enable"}
+                              </button>
+                            </div>
                           </td>
                         </>
                       )}

@@ -4,20 +4,27 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import desc, func, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from agentshield import __version__
+from agentshield.api.console_routes import build_console_router
+from agentshield.api.deps import (
+    ApproverDep,
+    OperatorDep,
+    SecurityAdminDep,
+    SessionDep,
+    ViewerDep,
+)
 from agentshield.api.schemas import (
     AdminLoginRequest,
     AdminPrincipalResponse,
@@ -51,10 +58,6 @@ from agentshield.approvals.service import ApprovalError, ApprovalService
 from agentshield.audit.service import AuditService
 from agentshield.auth.admin_auth import (
     AdminForbiddenError,
-    AdminPrincipal,
-    AdminRole,
-    authenticate_admin_request,
-    ensure_role,
     hash_password,
     issue_local_admin_jwt,
     verify_password,
@@ -108,63 +111,6 @@ from agentshield.sandbox.docker_executor import DockerSandboxExecutor
 from agentshield.sandbox.egress_proxy import SafeEgressProxy
 from agentshield.tools.builtin import create_default_tool_registry
 from agentshield.tools.registry import ToolRegistry
-
-ALL_ROLES: tuple[AdminRole, ...] = ("viewer", "operator", "approver", "security_admin")
-OPERATOR_ROLES: tuple[AdminRole, ...] = ("operator", "security_admin")
-APPROVER_ROLES: tuple[AdminRole, ...] = ("approver", "security_admin")
-SECURITY_ADMIN_ROLES: tuple[AdminRole, ...] = ("security_admin",)
-
-
-async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
-    """Yield an async database session from the app-scoped DatabaseManager."""
-    db_manager: DatabaseManager = request.app.state.db_manager
-    async for sess in db_manager.session():
-        yield sess
-
-
-def get_admin_principal(
-    request: Request,
-    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
-    x_admin_token: Annotated[str | None, Header(alias="X-Admin-Token")] = None,
-) -> AdminPrincipal:
-    """Authenticate an Admin Control Plane request via JWT/OIDC or gated dev bootstrap token."""
-    settings: Settings = request.app.state.settings
-    return authenticate_admin_request(
-        authorization_header=authorization,
-        x_admin_token=x_admin_token,
-        settings=settings,
-    )
-
-
-def require_viewer(
-    principal: Annotated[AdminPrincipal, Depends(get_admin_principal)],
-) -> AdminPrincipal:
-    return ensure_role(principal, ALL_ROLES)
-
-
-def require_operator(
-    principal: Annotated[AdminPrincipal, Depends(get_admin_principal)],
-) -> AdminPrincipal:
-    return ensure_role(principal, OPERATOR_ROLES)
-
-
-def require_approver(
-    principal: Annotated[AdminPrincipal, Depends(get_admin_principal)],
-) -> AdminPrincipal:
-    return ensure_role(principal, APPROVER_ROLES)
-
-
-def require_security_admin(
-    principal: Annotated[AdminPrincipal, Depends(get_admin_principal)],
-) -> AdminPrincipal:
-    return ensure_role(principal, SECURITY_ADMIN_ROLES)
-
-
-SessionDep = Annotated[AsyncSession, Depends(get_db_session)]
-ViewerDep = Annotated[AdminPrincipal, Depends(require_viewer)]
-OperatorDep = Annotated[AdminPrincipal, Depends(require_operator)]
-ApproverDep = Annotated[AdminPrincipal, Depends(require_approver)]
-SecurityAdminDep = Annotated[AdminPrincipal, Depends(require_security_admin)]
 
 
 def _to_agent_response(agent: Agent) -> AgentResponse:
@@ -348,6 +294,18 @@ def create_app(
             "X-Trace-ID",
         ],
     )
+
+    @application.middleware("http")
+    async def attach_security_headers(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        resp = await call_next(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        resp.headers.setdefault("Cache-Control", "no-store")
+        return resp
 
     @application.exception_handler(GatewayError)
     async def handle_gateway_error(_request: Request, exc: GatewayError) -> JSONResponse:
@@ -1383,6 +1341,8 @@ def create_app(
             principal=principal,
         )
         return _to_approval_response(updated)
+
+    application.include_router(build_console_router())
 
     return application
 

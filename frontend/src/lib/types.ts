@@ -207,3 +207,124 @@ export interface DecideApprovalPayload {
   decision: "APPROVED" | "REJECTED";
   note: string;
 }
+
+export interface AdminPrincipalRecord {
+  actor_id: string;
+  email: string;
+  role: "viewer" | "operator" | "approver" | "security_admin";
+  auth_method: string;
+}
+
+export interface AdminSessionResponse {
+  authenticated: boolean;
+  principal: AdminPrincipalRecord | null;
+}
+
+export interface SecurityIncidentItem {
+  seq_id: number;
+  id: string;
+  timestamp: string;
+  trace_id: string;
+  severity: "critical" | "high" | "medium";
+  category: string;
+  event_type: string;
+  actor_id: string | null;
+  agent_id: string | null;
+  tool_name: string | null;
+  decision: string;
+  outcome: string;
+  matched_rule_ids: string[];
+  redacted_payload: Record<string, unknown>;
+}
+
+export interface RuleHitCount {
+  rule_id: string;
+  count: number;
+}
+
+export interface IncidentsSummaryResponse {
+  total: number;
+  critical_count: number;
+  high_count: number;
+  medium_count: number;
+  top_rules: RuleHitCount[];
+  items: SecurityIncidentItem[];
+}
+
+export interface TraceEventStage {
+  seq_id: number;
+  timestamp: string;
+  event_type: string;
+  decision: string;
+  outcome: string;
+  tool_name: string | null;
+  actor_id: string | null;
+  policy_version_id: string | null;
+  matched_rule_ids: string[];
+  latency_ms: number | null;
+  redacted_payload: Record<string, unknown>;
+}
+
+export interface TraceSummaryRecord {
+  trace_id: string;
+  run_id: string | null;
+  agent_id: string | null;
+  actor_id: string | null;
+  primary_tool: string | null;
+  final_decision: string;
+  final_outcome: string;
+  session_taint_labels: string[];
+  started_at: string;
+  ended_at: string;
+  event_count: number;
+  stages: TraceEventStage[];
+}
+
+export interface BenchmarkRunRecord {
+  id: string;
+  suite_name: string;
+  split: "dev" | "held_out";
+  defense_mode: "M1" | "M2" | "M3" | "M4";
+  model_id: string;
+  policy_version: string;
+  config_sha256: string;
+  metrics_json: Record<string, unknown>;
+  artifact_path: string;
+  created_at: string;
+}
+
+export interface SystemConfigRecord {
+  app_env: string;
+  version: string;
+  policy_engine: string;
+  opa_url: string;
+  opa_status: string;
+  policy_fail_closed: boolean;
+  admin_auth_mode: string;
+  allow_bootstrap_admin_token: boolean;
+  auth0_configured: boolean;
+  jwt_access_token_ttl_minutes: number;
+  crypto_key_id: string;
+  sandbox_python_image: string;
+  sandbox_memory_mb: number;
+  sandbox_pids_limit: number;
+  sandbox_healthy: boolean;
+  egress_allowed_hosts: string[];
+  egress_allow_http_in_non_prod: boolean;
+  egress_max_redirects: number;
+  notification_mode: string;
+  resend_configured: boolean;
+  webhook_configured: boolean;
+  webhook_allowed_hosts: string[];
+  approval_default_ttl_seconds: number;
+  approval_ui_base_url: string;
+  default_max_calls_per_minute: number;
+  default_max_tokens_per_hour: number;
+  idempotency_ttl_hours: number;
+  sql_max_rows: number;
+  sql_statement_timeout_ms: number;
+  llm_provider: string;
+  openai_tracing_disabled: boolean;
+  credential_broker_scopes: string[];
+  redaction_pattern_labels: string[];
+}

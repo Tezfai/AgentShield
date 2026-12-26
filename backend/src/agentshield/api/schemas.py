@@ -340,3 +340,126 @@ class ErrorResponse(BaseModel):
     decision: str | None = None
     matched_rule_ids: list[str] = Field(default_factory=list)
     policy_version: str | None = None
+
+
+class SecurityIncidentItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seq_id: int
+    id: uuid.UUID
+    timestamp: datetime
+    trace_id: str
+    severity: Literal["critical", "high", "medium"]
+    category: str
+    event_type: str
+    actor_id: str | None
+    agent_id: uuid.UUID | None
+    tool_name: str | None
+    decision: str
+    outcome: str
+    matched_rule_ids: list[str]
+    redacted_payload: dict[str, Any]
+
+
+class RuleHitCount(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rule_id: str
+    count: int
+
+
+class IncidentsSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    total: int
+    critical_count: int
+    high_count: int
+    medium_count: int
+    top_rules: list[RuleHitCount]
+    items: list[SecurityIncidentItem]
+
+
+class TraceEventStage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seq_id: int
+    timestamp: datetime
+    event_type: str
+    decision: str
+    outcome: str
+    tool_name: str | None
+    actor_id: str | None
+    policy_version_id: str | None
+    matched_rule_ids: list[str]
+    latency_ms: float | None = None
+    redacted_payload: dict[str, Any]
+
+
+class TraceSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trace_id: str
+    run_id: str | None
+    agent_id: uuid.UUID | None
+    actor_id: str | None
+    primary_tool: str | None
+    final_decision: str
+    final_outcome: str
+    session_taint_labels: list[str]
+    started_at: datetime
+    ended_at: datetime
+    event_count: int
+    stages: list[TraceEventStage]
+
+
+class BenchmarkRunResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    suite_name: str
+    split: Literal["dev", "held_out"]
+    defense_mode: Literal["M1", "M2", "M3", "M4"]
+    model_id: str
+    policy_version: str
+    config_sha256: str
+    metrics_json: dict[str, Any]
+    artifact_path: str
+    created_at: datetime
+
+
+class SystemConfigResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    app_env: str
+    version: str
+    policy_engine: str
+    opa_url: str
+    opa_status: str
+    policy_fail_closed: bool
+    admin_auth_mode: str
+    allow_bootstrap_admin_token: bool
+    auth0_configured: bool
+    jwt_access_token_ttl_minutes: int
+    crypto_key_id: str
+    sandbox_python_image: str
+    sandbox_memory_mb: int
+    sandbox_pids_limit: int
+    sandbox_healthy: bool
+    egress_allowed_hosts: list[str]
+    egress_allow_http_in_non_prod: bool
+    egress_max_redirects: int
+    notification_mode: str
+    resend_configured: bool
+    webhook_configured: bool
+    webhook_allowed_hosts: list[str]
+    approval_default_ttl_seconds: int
+    approval_ui_base_url: str
+    default_max_calls_per_minute: int
+    default_max_tokens_per_hour: int
+    idempotency_ttl_hours: int
+    sql_max_rows: int
+    sql_statement_timeout_ms: int
+    llm_provider: str
+    openai_tracing_disabled: bool
+    credential_broker_scopes: list[str]
+    redaction_pattern_labels: list[str]
