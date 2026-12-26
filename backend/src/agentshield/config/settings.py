@@ -76,6 +76,32 @@ class Settings(BaseSettings):
     max_payload_bytes: int = Field(default=65536, ge=1024, le=1048576)
     max_json_depth: int = Field(default=10, ge=2, le=32)
 
+    # Phase 4: Hardened Docker Sandbox Isolation
+    sandbox_docker_socket: str = "/var/run/docker.sock"
+    sandbox_docker_url: str | None = None
+    sandbox_python_image: str = "agentshield-python-sandbox:local"
+    sandbox_memory_mb: int = Field(default=128, ge=32, le=1024)
+    sandbox_nano_cpus: int = Field(default=500_000_000, ge=100_000_000, le=2_000_000_000)
+    sandbox_pids_limit: int = Field(default=32, ge=8, le=256)
+    sandbox_tmpfs_mb: int = Field(default=16, ge=4, le=128)
+    sandbox_max_output_bytes: int = Field(default=65536, ge=1024, le=1_048_576)
+
+    # Phase 4: SSRF-Guarded Egress Proxy (default-deny: empty allowlist blocks all egress)
+    egress_allowed_hosts: str = ""
+    egress_allow_http_in_non_prod: bool = False
+    egress_timeout_ms: int = Field(default=5000, ge=100, le=30000)
+    egress_max_response_bytes: int = Field(default=65536, ge=1024, le=1_048_576)
+    egress_max_redirects: int = Field(default=3, ge=0, le=5)
+
+    # Phase 4: Parameterized Read-Only SQL Tool (dedicated least-privilege DB role)
+    readonly_database_url: SecretStr = Field(
+        default=SecretStr(
+            "postgresql+asyncpg://agentshield_readonly:agentshield_local_readonly_dev@127.0.0.1:5432/agentshield"
+        )
+    )
+    sql_statement_timeout_ms: int = Field(default=2000, ge=100, le=15000)
+    sql_max_rows: int = Field(default=50, ge=1, le=200)
+
     # LLM Provider (mock default for zero-cost reproducible dev/CI)
     llm_provider: Literal["mock", "openai"] = "mock"
     openai_api_key: SecretStr | None = None
@@ -107,6 +133,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "ALLOW_BOOTSTRAP_ADMIN_TOKEN must be false in production; use JWT/OIDC RBAC"
             )
+        if self.app_env == "production" and self.egress_allow_http_in_non_prod:
+            raise ValueError(
+                "EGRESS_ALLOW_HTTP_IN_NON_PROD cannot be enabled in production; HTTPS is required"
+            )
         if self.admin_auth_mode == "auth0" and (not self.auth0_domain or not self.auth0_audience):
             raise ValueError(
                 "AUTH0_DOMAIN and AUTH0_AUDIENCE are required when ADMIN_AUTH_MODE=auth0"
@@ -117,6 +147,14 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_allowed_origins.split(",") if origin.strip()]
 
+    @property
+    def egress_allowed_hosts_list(self) -> tuple[str, ...]:
+        return tuple(
+            host.strip().lower()
+            for host in self.egress_allowed_hosts.split(",")
+            if host.strip()
+        )
+
     def registered_runtime_secrets(self) -> set[str]:
         """Return active secret strings for exact-match scrubbing in RedactionPipeline."""
         secrets: set[str] = {
@@ -124,6 +162,8 @@ class Settings(BaseSettings):
             self.admin_bootstrap_token.get_secret_value(),
             self.jwt_signing_secret.get_secret_value(),
             self.audit_signing_key.get_secret_value(),
+            self.database_url.get_secret_value(),
+            self.readonly_database_url.get_secret_value(),
         }
         if self.openai_api_key is not None:
             key = self.openai_api_key.get_secret_value().strip()

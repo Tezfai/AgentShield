@@ -161,6 +161,12 @@ class ToolResponse(BaseModel):
     output_schema: dict[str, Any]
 
 
+class UpdateToolEnabledRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
 class PolicyVersionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

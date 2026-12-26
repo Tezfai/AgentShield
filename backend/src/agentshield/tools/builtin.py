@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -248,12 +248,54 @@ class MockExternalWebhookTool(BaseTool[MockExternalWebhookInput, MockExternalWeb
         )
 
 
-def create_default_tool_registry() -> ToolRegistry:
-    """Create the tool registry populated with built-in typed tools."""
+def create_default_tool_registry(
+    *,
+    settings: Any = None,
+    sandbox_executor: Any = None,
+    egress_proxy: Any = None,
+    credential_broker: Any = None,
+) -> ToolRegistry:
+    """Create the tool registry populated with built-in and Phase 4 governed tools."""
+    from agentshield.config.settings import Settings
+    from agentshield.credentials.broker import build_default_credential_broker
+    from agentshield.redaction.redactor import RedactionPipeline
+    from agentshield.sandbox.docker_executor import DockerSandboxExecutor
+    from agentshield.sandbox.egress_proxy import SafeEgressProxy
+    from agentshield.tools.sandbox_tools import FetchAllowlistedURLTool, RunSandboxedPythonTool
+    from agentshield.tools.sql_tool import QuerySyntheticFinanceSQLTool
+
+    resolved_settings: Settings = settings if isinstance(settings, Settings) else Settings()
+    resolved_sandbox = (
+        sandbox_executor
+        if isinstance(sandbox_executor, DockerSandboxExecutor)
+        else DockerSandboxExecutor(resolved_settings)
+    )
+    resolved_egress = (
+        egress_proxy
+        if isinstance(egress_proxy, SafeEgressProxy)
+        else SafeEgressProxy(resolved_settings)
+    )
+    resolved_broker = (
+        credential_broker
+        if credential_broker is not None
+        else build_default_credential_broker(
+            resolved_settings,
+            RedactionPipeline(runtime_secrets=resolved_settings.registered_runtime_secrets()),
+        )
+    )
+
     registry = ToolRegistry()
     registry.register(AddNumbersTool())
     registry.register(LookupCatalogTool())
     registry.register(DeleteSyntheticRecordTool())
     registry.register(ReadSyntheticConfidentialHRTool())
     registry.register(MockExternalWebhookTool())
+    registry.register(RunSandboxedPythonTool(sandbox_executor=resolved_sandbox))
+    registry.register(FetchAllowlistedURLTool(egress_proxy=resolved_egress))
+    registry.register(
+        QuerySyntheticFinanceSQLTool(
+            settings=resolved_settings,
+            credential_broker=resolved_broker,
+        )
+    )
     return registry

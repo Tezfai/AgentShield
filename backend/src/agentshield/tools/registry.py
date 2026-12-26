@@ -17,8 +17,8 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, BaseTool[Any, Any]] = {}
 
-    def register(self, tool: BaseTool[Any, Any]) -> None:
-        if tool.name in self._tools:
+    def register(self, tool: BaseTool[Any, Any], *, replace: bool = False) -> None:
+        if not replace and tool.name in self._tools:
             raise ValueError(f"Duplicate tool registration attempted for {tool.name!r}")
         self._tools[tool.name] = tool
 

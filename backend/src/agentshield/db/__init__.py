@@ -11,6 +11,7 @@ from agentshield.db.models import (
     IdempotencyRecord,
     PolicyVersion,
     RateLimitEvent,
+    SyntheticFinanceRecord,
     Tool,
 )
 
@@ -25,5 +26,6 @@ __all__ = [
     "IdempotencyRecord",
     "PolicyVersion",
     "RateLimitEvent",
+    "SyntheticFinanceRecord",
     "Tool",
 ]
