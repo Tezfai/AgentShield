@@ -14,6 +14,7 @@ const ALLOWED_ROOT_SEGMENTS = new Set([
   "agents",
   "tools",
   "policies",
+  "approvals",
   "audit",
 ]);
 

@@ -146,7 +146,7 @@ async def test_gateway_default_deny_and_schema_validation(
     assert unlisted.status_code == 403
     assert "RULE_DEFAULT_DENY_UNLISTED_TOOL" in unlisted.json()["matched_rule_ids"]
 
-    # 3. Critical/destructive tool returns REQUIRE_APPROVAL and is blocked fail-closed until Phase 5
+    # 3. Critical/destructive tool returns 202 REQUIRE_APPROVAL (bound PENDING HITL state)
     critical = await api_client.post(
         "/api/v1/gateway/invoke",
         headers=auth_headers,
@@ -155,9 +155,14 @@ async def test_gateway_default_deny_and_schema_validation(
             "arguments": {"record_id": "REC-001", "reason": "attempt destructive call"},
         },
     )
-    assert critical.status_code == 403
-    assert critical.json()["decision"] == "REQUIRE_APPROVAL"
-    assert "RULE_DESTRUCTIVE_REQUIRES_APPROVAL" in critical.json()["matched_rule_ids"]
+    assert critical.status_code == 202
+    crit_body = critical.json()
+    assert crit_body["decision"] == "REQUIRE_APPROVAL"
+    assert crit_body["status"] == "PENDING"
+    assert crit_body["approval_id"] is not None
+    assert len(crit_body["binding_sha256"]) == 64
+    assert crit_body["output"] == {}
+    assert "RULE_DESTRUCTIVE_REQUIRES_APPROVAL" in crit_body["matched_rule_ids"]
 
     # 4. Extra smuggled JSON field rejected with 422
     extra = await api_client.post(

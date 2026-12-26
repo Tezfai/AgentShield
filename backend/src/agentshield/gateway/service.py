@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agentshield.approvals.service import ApprovalService
 from agentshield.audit.service import AuditService
 from agentshield.auth.agent_auth import AgentAuthError, verify_agent_credentials
 from agentshield.config.settings import Settings
@@ -68,12 +69,16 @@ class GatewayInvokeResponse(BaseModel):
     run_id: str
     tool_name: str
     decision: str
+    status: str = "EXECUTED"
     policy_version: str
     matched_rule_ids: list[str]
     session_taint_labels: list[str]
     output: dict[str, Any]
     latency_ms: float
     idempotency_replayed: bool = False
+    approval_id: uuid.UUID | None = None
+    binding_sha256: str | None = None
+    expires_at: datetime | None = None
 
 
 class GatewayError(Exception):
@@ -114,6 +119,7 @@ class GatewayService:
         audit_service: AuditService,
         redactor: RedactionPipeline,
         rate_limiter: PostgresRateLimiter | None = None,
+        approval_service: ApprovalService | None = None,
     ) -> None:
         self._settings = settings
         self._tool_registry = tool_registry
@@ -121,6 +127,7 @@ class GatewayService:
         self._audit = audit_service
         self._redactor = redactor
         self._rate_limiter = rate_limiter or PostgresRateLimiter(settings)
+        self._approval_service = approval_service
 
     async def invoke(
         self,
@@ -430,6 +437,52 @@ class GatewayService:
         )
 
         decision = await self._evaluate_policy_fail_closed(policy_input)
+        if decision.effect == "REQUIRE_APPROVAL" and self._approval_service is not None:
+            approval = await self._approval_service.create_pending_approval(
+                session,
+                trace_id=resolved_trace_id,
+                request_id=request_id,
+                run=run,
+                agent=agent,
+                db_tool=db_tool,
+                canonical_args=validated_input.model_dump(mode="json"),
+                canonical_args_sha256=args_sha256,
+                decision=decision,
+                acting_user_id=request.acting_user_id or run.acting_user_id,
+            )
+            latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
+            pending_resp = GatewayInvokeResponse(
+                trace_id=resolved_trace_id,
+                request_id=request_id,
+                run_id=str(run.id),
+                tool_name=db_tool.name,
+                decision="REQUIRE_APPROVAL",
+                status="PENDING",
+                policy_version=decision.policy_version,
+                matched_rule_ids=decision.matched_rule_ids,
+                session_taint_labels=list(run.taint_labels),
+                output={},
+                latency_ms=latency_ms,
+                idempotency_replayed=False,
+                approval_id=approval.id,
+                binding_sha256=approval.binding_sha256,
+                expires_at=approval.expires_at,
+            )
+            if clean_idem_key is not None:
+                session.add(
+                    IdempotencyRecord(
+                        agent_id=agent.id,
+                        idempotency_key=clean_idem_key,
+                        request_sha256=request_fingerprint,
+                        response_status=202,
+                        response_body=pending_resp.model_dump(mode="json"),
+                        expires_at=datetime.now(UTC)
+                        + timedelta(hours=self._settings.idempotency_ttl_hours),
+                    )
+                )
+                await session.commit()
+            return pending_resp
+
         if decision.effect != "ALLOW":
             await self._persist_audit_or_fail_closed(
                 session,

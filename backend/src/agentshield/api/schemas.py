@@ -227,6 +227,63 @@ class DashboardSummaryResponse(BaseModel):
     audit_denied_count: int
     audit_auth_denied_count: int
     audit_chain_valid: bool
+    pending_approvals_count: int = 0
+
+
+class ApprovalResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    trace_id: str
+    request_id: str
+    run_id: uuid.UUID
+    agent_id: uuid.UUID
+    agent_name: str
+    tool_id: uuid.UUID
+    tool_name: str
+    tool_version: str
+    tool_manifest_sha256: str
+    acting_user_id: str | None
+    canonical_args_redacted: dict[str, Any]
+    canonical_args_sha256: str
+    policy_version_id: str
+    matched_rule_ids: list[str]
+    rationale: str
+    binding_sha256: str
+    status: str
+    expires_at: datetime
+    decided_by: str | None
+    decided_by_email: str | None
+    decision_note: str | None
+    decided_at: datetime | None
+    consumed_at: datetime | None
+    execution_result_redacted: dict[str, Any] | None
+    execution_error: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DecideApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["APPROVED", "REJECTED"]
+    note: str = Field(min_length=5, max_length=512)
+
+
+class GatewayApprovalStatusResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    trace_id: str
+    run_id: uuid.UUID
+    tool_name: str
+    tool_version: str
+    status: str
+    binding_sha256: str
+    expires_at: datetime
+    decided_at: datetime | None
+    execution_result_redacted: dict[str, Any] | None
+    execution_error: str | None
 
 
 class AuditLogResponse(BaseModel):

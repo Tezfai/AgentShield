@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   Bot,
+  ClipboardCheck,
   FileCode2,
   ScrollText,
   Shield,
@@ -13,6 +14,7 @@ import {
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: Activity },
+  { href: "/approvals", label: "Approval Queue", icon: ClipboardCheck },
   { href: "/agents", label: "Agents & Keys", icon: Bot },
   { href: "/tools", label: "Tool Registry", icon: Wrench },
   { href: "/policies", label: "Policies & Simulator", icon: FileCode2 },
@@ -63,7 +65,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
           <div className="flex items-center justify-between">
             <span>Phase</span>
-            <span className="font-mono text-slate-300">4 / Sandbox+MCP</span>
+            <span className="font-mono text-slate-300">5 / HITL</span>
           </div>
         </div>
       </aside>

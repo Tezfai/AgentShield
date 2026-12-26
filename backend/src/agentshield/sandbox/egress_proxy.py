@@ -376,3 +376,65 @@ class SafeEgressProxy:
                         truncated=truncated,
                         redirect_hops=hops,
                     )
+
+    async def post_json(
+        self,
+        url: str,
+        *,
+        body_bytes: bytes,
+        headers: dict[str, str] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> EgressResponse:
+        """Perform a strictly validated, IP-pinned HTTP POST (redirects forbidden fail-closed)."""
+        resolved_timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else self._settings.egress_timeout_ms / 1000.0
+        )
+        scheme, host, port, path_and_query = self._validate_and_parse_url(url)
+        pinned_ip = await self._resolve_and_pin_ip(host, port)
+        pinned_url = self._build_pinned_url(scheme, pinned_ip, port, path_and_query)
+
+        default_port = 443 if scheme == "https" else 80
+        host_header = host if port == default_port else f"{host}:{port}"
+        req_headers = {
+            "User-Agent": "AgentShield-WebhookDispatcher/1.0",
+            "Content-Type": "application/json",
+        }
+        if headers:
+            for k, v in headers.items():
+                if k.lower() != "host":
+                    req_headers[k] = v
+        req_headers["Host"] = host_header
+
+        extensions: dict[str, object] = {}
+        if scheme == "https":
+            extensions["sni_hostname"] = host
+
+        async with httpx.AsyncClient(
+            transport=self._transport,
+            follow_redirects=False,
+            timeout=httpx.Timeout(resolved_timeout, connect=min(resolved_timeout, 5.0)),
+        ) as client:
+            response = await client.post(
+                pinned_url,
+                content=body_bytes,
+                headers=req_headers,
+                extensions=extensions,
+            )
+            if response.status_code in REDIRECT_STATUS_CODES:
+                raise SSRFBlockedError(
+                    "RULE_SSRF_WEBHOOK_REDIRECT_BLOCKED",
+                    "Outbound webhook redirects are forbidden fail-closed",
+                )
+            max_bytes = self._settings.egress_max_response_bytes
+            raw_text = response.content[:max_bytes].decode("utf-8", errors="replace")
+            return EgressResponse(
+                final_url=url,
+                pinned_ip=pinned_ip,
+                status_code=response.status_code,
+                content_type=response.headers.get("content-type", "application/octet-stream"),
+                body_text=raw_text,
+                truncated=len(response.content) > max_bytes,
+                redirect_hops=0,
+            )
