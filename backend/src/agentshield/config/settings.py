@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -121,11 +122,30 @@ class Settings(BaseSettings):
     openai_default_model: str = "gpt-4.1-mini"
     openai_tracing_disabled: bool = True
 
+    # Phase 7: OpenTelemetry Distributed Tracing & Span Redaction
+    otel_exporter_mode: Literal["disabled", "otlp_http", "memory"] = "disabled"
+    otel_service_name: str = Field(
+        default="agentshield-control-plane", min_length=1, max_length=128
+    )
+    otel_exporter_otlp_endpoint: str = "http://127.0.0.1:4318/v1/traces"
+    otel_redaction_enabled: bool = True
+    otel_allow_external_export: bool = False
+    otel_export_timeout_seconds: int = Field(default=3, ge=1, le=30)
+
     @field_validator("policy_fail_closed")
     @classmethod
     def enforce_fail_closed(cls, value: bool) -> bool:
         if not value:
             raise ValueError("POLICY_FAIL_CLOSED cannot be disabled; fail-closed is non-negotiable")
+        return value
+
+    @field_validator("otel_redaction_enabled")
+    @classmethod
+    def enforce_otel_redaction(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError(
+                "OTEL_REDACTION_ENABLED cannot be disabled; span redaction is non-negotiable"
+            )
         return value
 
     @field_validator(
@@ -155,6 +175,19 @@ class Settings(BaseSettings):
             raise ValueError(
                 "AUTH0_DOMAIN and AUTH0_AUDIENCE are required when ADMIN_AUTH_MODE=auth0"
             )
+        if self.otel_exporter_mode == "otlp_http":
+            parsed_otel = urlparse(self.otel_exporter_otlp_endpoint)
+            if parsed_otel.scheme not in {"http", "https"} or not parsed_otel.hostname:
+                raise ValueError(
+                    "OTEL_EXPORTER_OTLP_ENDPOINT must be a valid http(s) URL when enabled"
+                )
+            host_lower = parsed_otel.hostname.lower()
+            allowed_local_hosts = {"127.0.0.1", "localhost", "::1", "jaeger"}
+            if not self.otel_allow_external_export and host_lower not in allowed_local_hosts:
+                raise ValueError(
+                    "Non-local OTEL_EXPORTER_OTLP_ENDPOINT blocked by zero-exfiltration default; "
+                    "set OTEL_ALLOW_EXTERNAL_EXPORT=true only with explicit authorization"
+                )
         return self
 
     @property

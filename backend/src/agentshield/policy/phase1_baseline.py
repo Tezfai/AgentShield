@@ -10,10 +10,7 @@ from agentshield.policy.interface import (
 
 
 class Phase1BaselinePolicyEngine:
-    """Default-deny Phase 1 policy engine enforcing explicit per-agent tool allowlists.
-
-    Satisfies ADR-007 by preventing open unmediated execution before OPA/Rego is wired in Phase 2.
-    """
+    """Default-deny baseline policy engine enforcing explicit per-agent tool allowlists."""
 
     POLICY_VERSION = "phase1-baseline-default-deny-v1"
 

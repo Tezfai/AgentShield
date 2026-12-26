@@ -104,8 +104,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span className="font-mono text-teal-400">FAIL-CLOSED</span>
           </div>
           <div className="flex items-center justify-between">
-            <span>Console</span>
-            <span className="font-mono text-slate-300">Phase 6 / Full</span>
+            <span>Version</span>
+            <span className="font-mono text-slate-300">v0.1.0</span>
           </div>
         </div>
       </aside>

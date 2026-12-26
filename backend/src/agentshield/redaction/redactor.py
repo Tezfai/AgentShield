@@ -36,13 +36,13 @@ SENSITIVE_KEY_TOKENS: frozenset[str] = frozenset(
 )
 
 VALUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("AGENTSHIELD_KEY", re.compile(r"\bags_(?:live|test)_[A-Za-z0-9_-]{8,}\b")),
-    ("OPENAI_KEY", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b")),
-    ("ANTHROPIC_KEY", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b")),
-    ("GITHUB_TOKEN", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
-    ("GITHUB_PAT", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
-    ("RESEND_KEY", re.compile(r"\bre_[A-Za-z0-9_]{16,}\b")),
-    ("AWS_ACCESS_KEY", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("AGENTSHIELD_KEY", re.compile(r"(?<![A-Za-z0-9])ags_(?:live|test)_[A-Za-z0-9_-]{8,}\b")),
+    ("OPENAI_KEY", re.compile(r"(?<![A-Za-z0-9])sk-(?:proj-)?[A-Za-z0-9_-]{20,}\b")),
+    ("ANTHROPIC_KEY", re.compile(r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,}\b")),
+    ("GITHUB_TOKEN", re.compile(r"(?<![A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
+    ("GITHUB_PAT", re.compile(r"(?<![A-Za-z0-9])github_pat_[A-Za-z0-9_]{20,}\b")),
+    ("RESEND_KEY", re.compile(r"(?<![A-Za-z0-9])re_[A-Za-z0-9_]{16,}\b")),
+    ("AWS_ACCESS_KEY", re.compile(r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}\b")),
     ("BEARER_TOKEN", re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{12,}")),
     (
         "PRIVATE_KEY_BLOCK",

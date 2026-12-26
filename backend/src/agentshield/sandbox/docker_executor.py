@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from agentshield.config.settings import Settings
+from agentshield.telemetry.tracing import TelemetryManager
 
 
 class SandboxError(Exception):
@@ -88,8 +89,14 @@ def demux_docker_logs(raw: bytes, *, max_bytes: int = 65536) -> tuple[bytes, byt
 class DockerSandboxExecutor:
     """Executes handlers inside ephemeral hardened Docker containers with strict cleanup."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        telemetry: TelemetryManager | None = None,
+    ) -> None:
         self._settings = settings
+        self._telemetry = telemetry
         self._client = self._build_client(settings)
 
     @staticmethod
@@ -177,6 +184,42 @@ class DockerSandboxExecutor:
         timeout_seconds: float,
     ) -> SandboxResult:
         """Create, execute, wait/kill on timeout, read output, and unconditionally remove."""
+        if self._telemetry is None:
+            return await self._run_handler_impl(
+                tool_name=tool_name,
+                handler=handler,
+                args=args,
+                timeout_seconds=timeout_seconds,
+            )
+        with self._telemetry.start_span(
+            "sandbox.docker.execute",
+            tracer_name="agentshield.sandbox",
+            attributes={
+                "sandbox.image": self._settings.sandbox_python_image,
+                "sandbox.tool_name": tool_name,
+                "sandbox.memory_mb": self._settings.sandbox_memory_mb,
+                "sandbox.pids_limit": self._settings.sandbox_pids_limit,
+                "sandbox.timeout_seconds": timeout_seconds,
+            },
+        ) as span:
+            result = await self._run_handler_impl(
+                tool_name=tool_name,
+                handler=handler,
+                args=args,
+                timeout_seconds=timeout_seconds,
+            )
+            span.set_attribute("sandbox.exit_code", result.exit_code)
+            span.set_attribute("sandbox.latency_ms", result.sandbox_latency_ms)
+            return result
+
+    async def _run_handler_impl(
+        self,
+        *,
+        tool_name: str,
+        handler: str,
+        args: dict[str, Any],
+        timeout_seconds: float,
+    ) -> SandboxResult:
         started = time.perf_counter()
         spec = self.build_container_spec(tool_name=tool_name, handler=handler, args=args)
         container_id: str | None = None

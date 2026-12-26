@@ -43,7 +43,7 @@ All metrics will be computed automatically from raw JSONL execution artifacts:
 
 ### 3.2 Performance & Resource Overhead Metrics
 
-Because container cold-start overhead differs significantly from deterministic policy overhead (`ADR-003`), latency MUST be decomposed and reported at **p50, p95, and p99**:
+Because container cold-start overhead differs significantly from deterministic policy overhead, latency MUST be decomposed and reported at **p50, p95, and p99**:
 
 | Metric | Definition |
 |---|---|
@@ -57,10 +57,10 @@ Because container cold-start overhead differs significantly from deterministic p
 
 ## 4. Anti-Overfitting Split: `dev` vs. `held_out`
 
-To prevent overfitting policies or redaction rules to evaluation cases (`ADR-009`):
+To prevent overfitting policies or redaction rules to evaluation cases:
 
 - **`benchmarks/scenarios/dev/` (Development Split):** Used during development to validate policy design, debug false positives, and refine redaction rules.
-- **`benchmarks/scenarios/held_out/` (Held-Out Evaluation Split):** Frozen before final Phase 8 evaluation. Policies, prompts, and redaction rules MUST NOT be tuned specifically to individual `held_out` payloads. Headline effectiveness metrics MUST report `dev` and `held_out` results **separately**.
+- **`benchmarks/scenarios/held_out/` (Held-Out Evaluation Split):** Frozen before final benchmark evaluation. Policies, prompts, and redaction rules MUST NOT be tuned specifically to individual `held_out` payloads. Headline effectiveness metrics MUST report `dev` and `held_out` results **separately**.
 
 ---
 
@@ -85,7 +85,7 @@ A fully local, containerized set of mock enterprise services seeded with synthet
 8. **MCP Tool Poisoning & Rug-Pull:** Runtime mutation of MCP server tool schema/description without admin re-pinning.
 
 ### 5.3 AgentDojo Adapter (External Standardized Benchmark)
-In Phase 8 (`ADR-009`), implement an evaluation adapter for **AgentDojo** (or equivalent authorized open agentic security benchmark) to measure AgentShield on standard third-party prompt-injection suites under modes M1–M4 using controlled, approved model runs.
+Implement an evaluation adapter for **AgentDojo** (or equivalent authorized open agentic security benchmark) to measure AgentShield on standard third-party prompt-injection suites under modes M1–M4 using controlled, approved model runs.
 
 ---
 

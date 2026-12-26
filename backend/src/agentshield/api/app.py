@@ -12,6 +12,7 @@ from typing import Annotated, Any
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from opentelemetry.trace import SpanKind
 from sqlalchemy import desc, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
@@ -109,6 +110,7 @@ from agentshield.policy.service import (
 from agentshield.redaction.redactor import RedactionPipeline
 from agentshield.sandbox.docker_executor import DockerSandboxExecutor
 from agentshield.sandbox.egress_proxy import SafeEgressProxy
+from agentshield.telemetry.tracing import TelemetryManager
 from agentshield.tools.builtin import create_default_tool_registry
 from agentshield.tools.registry import ToolRegistry
 
@@ -203,14 +205,22 @@ def create_app(
     egress_proxy: SafeEgressProxy | None = None,
     credential_broker: CredentialBroker | None = None,
     notifier: NotificationDispatcher | None = None,
+    telemetry: TelemetryManager | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI AgentShield Control Plane instance."""
     resolved_settings = settings or get_settings()
     redactor = RedactionPipeline(runtime_secrets=resolved_settings.registered_runtime_secrets())
+    resolved_telemetry = telemetry or TelemetryManager(
+        settings=resolved_settings,
+        redactor=redactor,
+    )
     resolved_broker = credential_broker or build_default_credential_broker(
         resolved_settings, redactor
     )
-    resolved_sandbox = sandbox_executor or DockerSandboxExecutor(resolved_settings)
+    resolved_sandbox = sandbox_executor or DockerSandboxExecutor(
+        resolved_settings,
+        telemetry=resolved_telemetry,
+    )
     resolved_egress = egress_proxy or SafeEgressProxy(resolved_settings)
     resolved_notifier = notifier or NotificationDispatcher(resolved_settings, redactor=redactor)
     resolved_registry = tool_registry or create_default_tool_registry(
@@ -234,6 +244,7 @@ def create_app(
         audit_service=audit_service,
         redactor=redactor,
         notifier=resolved_notifier,
+        telemetry=resolved_telemetry,
     )
     gateway_service = GatewayService(
         settings=resolved_settings,
@@ -242,6 +253,7 @@ def create_app(
         audit_service=audit_service,
         redactor=redactor,
         approval_service=approval_service,
+        telemetry=resolved_telemetry,
     )
 
     @asynccontextmanager
@@ -255,6 +267,7 @@ def create_app(
         try:
             yield
         finally:
+            resolved_telemetry.shutdown()
             await resolved_sandbox.aclose()
             await close_policy_engine(resolved_policy)
             await db_manager.close()
@@ -268,6 +281,7 @@ def create_app(
     )
 
     application.state.settings = resolved_settings
+    application.state.telemetry = resolved_telemetry
     application.state.db_manager = db_manager
     application.state.tool_registry = resolved_registry
     application.state.policy_engine = resolved_policy
@@ -296,11 +310,23 @@ def create_app(
     )
 
     @application.middleware("http")
-    async def attach_security_headers(
+    async def attach_security_headers_and_trace(
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        resp = await call_next(request)
+        # Deliberately omit query strings and auth/cookie headers from span attributes
+        with resolved_telemetry.start_span(
+            f"{request.method} {request.url.path}",
+            tracer_name="agentshield.http",
+            kind=SpanKind.SERVER,
+            attributes={
+                "http.request.method": request.method,
+                "url.path": request.url.path,
+                "agentshield.trace_id": request.headers.get("X-Trace-Id") or "",
+            },
+        ) as span:
+            resp = await call_next(request)
+            span.set_attribute("http.response.status_code", resp.status_code)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")

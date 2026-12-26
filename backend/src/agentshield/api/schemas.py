@@ -461,5 +461,10 @@ class SystemConfigResponse(BaseModel):
     sql_statement_timeout_ms: int
     llm_provider: str
     openai_tracing_disabled: bool
+    otel_exporter_mode: str
+    otel_service_name: str
+    otel_otlp_endpoint: str
+    otel_redaction_enforced: bool
+    otel_allow_external_export: bool
     credential_broker_scopes: list[str]
     redaction_pattern_labels: list[str]

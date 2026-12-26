@@ -1,42 +1,123 @@
 # ==============================================================================
-# AgentShield .gitignore
+# AgentShield — .gitignore
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
-# Secrets, Environment Files, Keys & Certificates (NEVER COMMIT)
+# Root notes and local planning documents stay private by default.
+# Only explicitly allowlisted public technical docs may be tracked at repo root.
+# ------------------------------------------------------------------------------
+/*.md
+!/README.md
+!/ARCHITECTURE.md
+!/BENCHMARK.md
+!/SECURITY.md
+!/THREAT_MODEL.md
+ARCHITECTURE_GUIDE.md
+TECH_STACK.md
+PROJECT_INITIALIZATION.md
+AGENTS.md
+JOURNAL.md
+DECISIONS.md
+INTEGRATIONS.md
+ROADMAP.md
+BENCHMARK_PLAN.md
+*.private.md
+
+# ------------------------------------------------------------------------------
+# Secrets, credentials, and per-machine configuration at any depth (NEVER COMMIT)
 # ------------------------------------------------------------------------------
 .env
 .env.*
-.env.local
-.env.*.local
-!.env.example
-!.gitignore
-*.pem
-*.key
-*.p12
-*.pfx
-*.jks
-*.crt
-*.csr
-*.der
-*.secret
+*.env
+*.env.*
+.envrc
+.netrc
+.npmrc
+.pypirc
+.docker/
+.config/gh/
+.aws/
+.azure/
+.ssh/
+.kube/
 .kubeconfig
 kubeconfig
 kubeconfig.*
+kubeconfig-*
+*.kubeconfig
+*.kubeconfig-*
+*_kubeconfig
+*_kubeconfig.*
+kubeconfig_*
+*.secret
+*.secret.yaml
+*.secret.yml
+secret.yaml
+secret.yml
+*.local.yaml
+*.local.yml
+*.local.json
+compose.override.yaml
+compose.override.yml
+docker-compose.override.yaml
+docker-compose.override.yml
+.secrets/
 secrets/
+/credentials
+credentials.*
 credentials.json
 service-account*.json
+*service-account*.json
+*.token
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crt
+*.csr
+*.der
+*.ppk
+id_rsa
+id_ecdsa
+id_ed25519
 
 # ------------------------------------------------------------------------------
-# Local Working Notes & Uncommitted Specs
+# Local data, databases, traces, backups, and unreviewed benchmark artifacts
 # ------------------------------------------------------------------------------
-ARCHITECTURE_GUIDE.md
-AGENTS.md
-JOURNAL.md
-TECH_STACK.md
+/.local/
+/.cache/
+/artifacts/
+/tmp/
+tmp/
+pgdata/
+docker-data/
+.docker-volumes/
+backups/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.sql.gz
+*.dump
+*.dump.sha256
+*.log
+*.pid
+*.har
+*.trace.jsonl
+logs/
+/benchmarks/tmp/
+/benchmarks/raw/
+/benchmarks/reports/
+/benchmarks/results/*
+!/benchmarks/results/.gitkeep
 
 # ------------------------------------------------------------------------------
-# Python
+# Python & test tooling
 # ------------------------------------------------------------------------------
 __pycache__/
 *.py[cod]
@@ -66,14 +147,18 @@ wheels/
 *.egg
 .pytest_cache/
 .mypy_cache/
+.pyright/
 .ruff_cache/
 .hypothesis/
 .tox/
 .nox/
+.uv-cache/
 .coverage
 .coverage.*
 coverage.xml
+junit*.xml
 htmlcov/
+coverage/
 *.cover
 
 # ------------------------------------------------------------------------------
@@ -90,25 +175,11 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 .pnpm-store/
+playwright-report/
+test-results/
 
 # ------------------------------------------------------------------------------
-# Local Databases, Docker Volumes & Runtime Data
-# ------------------------------------------------------------------------------
-*.db
-*.sqlite
-*.sqlite3
-*.sql.gz
-*.dump
-pgdata/
-docker-data/
-.docker-volumes/
-logs/
-*.log
-tmp/
-benchmarks/tmp/
-
-# ------------------------------------------------------------------------------
-# Editors, IDEs & Operating System Artifacts
+# Editors, IDEs & Operating System artifacts
 # ------------------------------------------------------------------------------
 .DS_Store
 Thumbs.db
@@ -117,5 +188,12 @@ Desktop.ini
 .idea/
 *.swp
 *.swo
+*.tmp
+*.bak
 *~
 .history/
+
+# Keep templates and git config files eligible for version control.
+!/.env.example
+!/.gitignore
+!/.gitattributes

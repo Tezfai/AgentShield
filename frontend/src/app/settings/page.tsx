@@ -164,6 +164,18 @@ export default function SystemSettingsPage() {
                 {config.llm_provider} / external tracing{" "}
                 {config.openai_tracing_disabled ? "disabled" : "enabled"}
               </dd>
+              <dt className="text-slate-500">OpenTelemetry Exporter</dt>
+              <dd className="font-mono text-slate-900 flex items-center gap-2">
+                <span>{config.otel_exporter_mode}</span>
+                <DecisionBadge
+                  value={config.otel_redaction_enforced ? "ACTIVE" : "DEGRADED"}
+                />
+              </dd>
+              <dt className="text-slate-500">OTLP Endpoint / External</dt>
+              <dd className="font-mono text-slate-900 truncate">
+                {config.otel_otlp_endpoint} (
+                {config.otel_allow_external_export ? "external allowed" : "loopback-only"})
+              </dd>
             </dl>
           </section>
 

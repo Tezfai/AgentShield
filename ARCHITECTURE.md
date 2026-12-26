@@ -1,7 +1,7 @@
 # AgentShield Architecture
 
-> **Current Implementation Status:** **Phase 6 — Complete Enterprise Frontend Console (All 11 Views), Policy Diff, Live Activity SSE, Security Incidents, Benchmarks UI, System Configuration, Audit CSV/JSON Export, HttpOnly JWT Login & Strict CSP/Security Headers Implemented and Verified.**
-> OpenTelemetry/Jaeger & CI gates (Phase 7) and reproducible benchmarks (Phase 8) remain **Planned**. See Section 7 for exact per-component status.
+> **Current Implementation Status:** **Phase 7 — OpenTelemetry Distributed Tracing + Mandatory Span Redaction Processor, Live Local Jaeger Export, OWASP LLM/Web Hardening Verification, GitHub Actions CI Security Gates & Disaster Recovery Runbook Implemented and Verified.**
+> Reproducible security and latency benchmarks (Phase 8) remain **Planned**. See Section 7 for exact per-component status.
 
 ---
 
@@ -146,7 +146,7 @@ sequenceDiagram
 
 ## 4. Core Component Contracts
 
-### 4.1 Deterministic Policy Decision Contract `[Proposed — ADR-001]`
+### 4.1 Deterministic Policy Decision Contract
 
 Every policy evaluation uses a strict typed schema rather than an untyped boolean:
 
@@ -165,7 +165,7 @@ Every policy evaluation uses a strict typed schema rather than an untyped boolea
   - `obligations`: `{sandbox_profile, timeout_ms, redact_patterns, credential_scope, required_approver_roles}`
 - **Fail-Closed Guarantee:** Any engine unreachable error, parse failure, timeout, or schema mismatch resolves to `effect = "DENY"` with `matched_rule_ids = ["SYSTEM_FAIL_CLOSED"]`.
 
-### 4.2 Authoritative Data Model (`ADR-004`)
+### 4.2 Authoritative Data Model
 
 To avoid split-brain authorization drift between disconnected permission tables and policy files, PostgreSQL stores authoritative governance entities projected cleanly into the policy engine bundle:
 
@@ -183,7 +183,7 @@ To avoid split-brain authorization drift between disconnected permission tables 
 | `admin_users` | Local admin accounts when OIDC/Auth0 is not active (`id`, `email`, `password_hash`, `role`, `status`, `created_at`) |
 | `benchmark_runs` | Reproducible evaluation run metadata and summary metrics (`id`, `suite_name`, `split`: `dev`/`held_out`, `defense_mode`, `config_hash`, `metrics_json`, `artifact_path`, `created_at`) |
 
-### 4.3 Planned API Surface
+### 4.3 Control Plane API Surface
 
 All Admin endpoints require valid Admin OIDC/JWT + RBAC role verification. Agent Gateway endpoints require verified Agent Identity credentials.
 
@@ -198,13 +198,14 @@ All Admin endpoints require valid Admin OIDC/JWT + RBAC role verification. Agent
   - `GET /api/v1/approvals`, `POST /api/v1/approvals/{id}/decide` (approve/reject + execute with revalidation).
   - `GET /api/v1/audit/logs`, `GET /api/v1/audit/verify` (hash-chain integrity check), `GET /api/v1/audit/export` (JSON/CSV).
   - `GET /api/v1/incidents` — Security incidents, repeated denials, anomaly flags.
-  - `GET /api/v1/dashboard/metrics` — Aggregated real operational metrics.
+  - `GET /api/v1/dashboard/summary` — Aggregated real operational metrics.
   - `GET /api/v1/benchmarks` — Recorded evaluation results from reproducible runs.
   - `GET /api/v1/stream/events` — Server-Sent Events (SSE) stream for live activity & approval queue updates.
+  - `GET /api/v1/system/config` — Strictly non-secret live Control Plane posture.
 
 ---
 
-## 5. Enterprise Frontend Console Views `[ADR-006 — Implemented Phase 6]`
+## 5. Enterprise Frontend Console Views
 
 Built with **Next.js 16 (App Router), React 19, TypeScript (strict), Tailwind CSS 4**, backed strictly by real Control Plane APIs through an allowlisted server-side proxy (`/api/control-plane/[...path]`) and `HttpOnly; SameSite=Lax` JWT session cookies (`/api/auth/login`, `/api/auth/logout`, `/api/auth/session`):
 
@@ -217,8 +218,8 @@ Built with **Next.js 16 (App Router), React 19, TypeScript (strict), Tailwind CS
 7. **Human Approval Queue (`/approvals`)** — Pending high-risk actions with pre-redacted canonical arguments, triggered rules, `binding_sha256`, expiry timestamps, mandatory justification notes, and authenticated Approve & Execute / Reject actions.
 8. **Security Incidents (`/incidents`)** — Severity-classified (`critical`, `high`, `medium`) security violations aggregated from the append-only audit ledger (SSRF pivots, MCP rug pulls, SQL AST violations, taint denials, auth failures, HITL revalidation denials) plus top triggered rules.
 9. **Audit History (`/audit`)** — Filterable, immutable event explorer with on-demand hash-chain verification, signed checkpoint creation, and formula-neutralized CSV / verified JSON compliance export (`/api/v1/audit/export`).
-10. **Benchmarks (`/benchmarks`)** — Reproducible M1–M4 comparison UI backed directly by append-only `benchmark_runs` (renders an explicit empty state with zero fabricated metrics until Phase 8 runs execute).
-11. **System Configuration (`/settings`) & Operator Sign-In (`/login`)** — Read-only live Control Plane security posture (OPA health, sandbox caps, egress allowlist, notification mode, CredentialBroker scope names, active redaction pattern labels — zero secrets) plus interactive RBAC login.
+10. **Benchmarks (`/benchmarks`)** — Reproducible M1–M4 comparison UI backed directly by append-only `benchmark_runs` (renders an explicit empty state with zero fabricated metrics until evaluation runs execute).
+11. **System Configuration (`/settings`) & Operator Sign-In (`/login`)** — Read-only live Control Plane security posture (OPA health, sandbox caps, egress allowlist, notification mode, OTel span-redaction status, CredentialBroker scope names, active redaction pattern labels — zero secrets) plus interactive RBAC login.
 
 ---
 
@@ -227,13 +228,12 @@ Built with **Next.js 16 (App Router), React 19, TypeScript (strict), Tailwind CS
 ```text
 agentshield/
 ├── ARCHITECTURE.md            # System architecture, diagrams, trust boundaries & data model
-├── ROADMAP.md                 # Phased milestones, dependencies & acceptance criteria
-├── DECISIONS.md               # Architectural Decision Records (ADRs)
 ├── BENCHMARK.md               # Evaluation methodology & measured results
 ├── THREAT_MODEL.md            # Assets, trust boundaries, threats & mitigations
 ├── SECURITY.md                # Security controls, limitations & responsible testing
 ├── README.md                  # Project overview & setup instructions
 ├── .gitignore                 # Exclusions & secret protection
+├── .gitattributes             # Cross-platform LF normalization
 ├── .env.example               # Safe environment configuration placeholders
 │
 ├── backend/                   # Python 3.12 / FastAPI Control Plane
@@ -245,14 +245,15 @@ agentshield/
 │   │   ├── approvals/         # Bound HITL approval state machine & pre-execution revalidation
 │   │   ├── sandbox/           # Hardened Docker executor & SSRF-guarded SafeEgressProxy
 │   │   ├── credentials/       # Control-plane CredentialBroker (scope isolation + redaction)
-│   │   ├── redaction/         # Secret/PII redactor & OTel span processor
+│   │   ├── redaction/         # Secret/PII redactor (pre-persistence, export, notify, OTel)
+│   │   ├── telemetry/         # App-scoped OpenTelemetry TelemetryManager & RedactingSpanProcessor
 │   │   ├── audit/             # Append-only hash-chained audit writer & verifier
 │   │   ├── agents/            # OpenAI Agents SDK & deterministic ScriptedModel harness
 │   │   ├── tools/             # Built-in, sandboxed, read-only SQL & governed MCP adapter
 │   │   ├── notifications/     # Mock, Resend email & SSRF-guarded HMAC-signed webhooks
 │   │   ├── db/                # SQLAlchemy 2.x models & Alembic migrations (0001–0006)
 │   │   └── config/            # Pydantic BaseSettings typed configuration
-│   └── tests/                 # Unit, integration, authz, sandbox, MCP, HITL & console tests
+│   └── tests/                 # Unit, integration, authz, sandbox, MCP, HITL, console & OWASP tests
 │
 ├── frontend/                  # Next.js 16 App Router + TypeScript + Tailwind CSS 4
 │   └── src/
@@ -260,10 +261,12 @@ agentshield/
 │       ├── components/        # Enterprise console shell, PolicyDiffViewer & status badges
 │       └── lib/               # Strict TypeScript API client & contracts
 │
+├── .github/workflows/         # Automated CI security & quality gates (`ci.yml`)
+├── docs/                      # Operational runbooks (`DISASTER_RECOVERY.md`)
 ├── policies/                  # Rego v1 policies & `opa test` unit suites
 ├── sandboxes/                 # Hardened non-root Alpine Docker tool runner (`python-runner/`)
-├── benchmarks/                # (Planned — Phase 8) Synthetic environments, dev/held_out suites
-└── infra/                     # Local Docker Compose (PostgreSQL 16, OPA 1.4.2, Jaeger)
+├── benchmarks/                # (Planned) Synthetic environments, dev/held_out suites
+└── infra/                     # Docker Compose (Postgres 16, OPA 1.4.2, Jaeger) & backup scripts
 ```
 
 ---
@@ -272,16 +275,17 @@ agentshield/
 
 | Component | Status | Notes |
 |---|---|---|
-| Core technical & security documentation | **Completed** | `ARCHITECTURE.md`, `DECISIONS.md`, `THREAT_MODEL.md`, `SECURITY.md`, `BENCHMARK.md`, `ROADMAP.md` |
-| Control Plane API & PostgreSQL 16 + Alembic | **Implemented (Phases 1–6)** | FastAPI app (`backend/`), `infra/docker-compose.yml`, migrator vs. restricted `agentshield_app` & `agentshield_readonly` roles, migrations `0001`–`0006` (incl. append-only `benchmark_runs`) |
-| Agent Identity & Admin RBAC | **Implemented (Phases 1, 3, 5–6)** | Rotatable/expirable/revocable HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` mismatch defense, salted `scrypt` + HS256 JWT (`HttpOnly; SameSite=Lax` console cookie) & pluggable Auth0 OIDC RS256 JWKS with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`) |
-| Idempotency, Quotas & Session Taint Tracking | **Implemented (Phases 3 & 5)** | `Idempotency-Key` deduplication (`200` + `202` approvals) & `409` conflict guard, PostgreSQL sliding-window rate/token quotas (`429`), server-side `ExecutionRun` taint propagation & cross-agent run-hijack blocking |
-| Schema Validation, Canonicalization & Redaction | **Implemented (Phases 1 & 4–6)** | Strict Pydantic v2 (`extra="forbid"`), RFC 8785 canonicalizer, `sqlglot` read-only SQL AST allowlist, pre-persistence / pre-export / pre-notification `RedactionPipeline` |
-| Append-Only Audit Log, Checkpoints & Export | **Implemented (Phases 1, 3 & 6)** | PostgreSQL `REVOKE UPDATE/DELETE` + immutability triggers on `audit_logs` & `audit_checkpoints`, SHA-256 hash chain, HMAC-SHA256 signed anchors, `/api/v1/audit/verify`, formula-neutralized CSV/JSON `/api/v1/audit/export` |
-| Policy Engine (`OPAPolicyEngine` + Rego v1) | **Implemented (Phases 2, 4 & 6)** | OPA 1.4.2 (`infra/docker-compose.yml`), `policies/agentshield/authz.rego`, immutable `policy_versions`, atomic activate/rollback, Rego Diff Viewer, `/api/v1/policies/simulate`, `sandbox_runner` role rule, fail-closed outage handling |
-| Hardened Docker Tool Sandbox & Egress Proxy | **Implemented (Phase 4)** | `sandboxes/python-runner/` (UID `65532`, `--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, `--pids-limit`, SIGKILL timeout, unconditional removal), `SafeEgressProxy` (post-DNS IP blocklist, IP pinning + SNI, redirect re-validation), `CredentialBroker`, AST-validated `QuerySyntheticFinanceSQL` |
-| Governed MCP Adapter | **Implemented (Phase 4)** | Official MCP SDK (`mcp==1.30.0`) adapter (`GovernedMCPTool`) with runtime RFC 8785 SHA-256 manifest pinning against rug-pull mutations + admin tool kill-switch (`PATCH /api/v1/tools/{id}/enabled`) |
-| Bound HITL Approval Workflow & Notifications | **Implemented (Phase 5)** | Server-side `approvals` state machine (`202` pause, agent-scoped polling, RFC 8785 `binding_sha256`, TTL expiry `410`, separation of duties `403`, atomic single-use `APPROVED -> EXECUTING` lock `409`, mandatory pre-execution revalidation), `NotificationDispatcher` (mock, Resend authenticated-UI links, SSRF-guarded HMAC-SHA256 webhooks) |
-| Sample Agent Runtime (`MathBot`) | **Implemented (Phase 1)** | OpenAI Agents SDK (`openai-agents==0.30.0`) + zero-cost deterministic `ScriptedModel` + HTTP `GatewayToolClient` |
-| Enterprise Frontend Console (Next.js 16 / TS / Tailwind) | **All 11 Views Implemented (Phase 6)** | Overview, Live Activity SSE (`/activity`), Approval Queue (`/approvals`), Security Incidents (`/incidents`), Agents & Keys (`/agents`), Tool Registry (`/tools`), Policies & Simulator + Diff (`/policies`), Audit History + Export (`/audit`), Benchmarks (`/benchmarks`), System Config (`/settings`), Operator Login (`/login`), `HttpOnly` JWT cookie auth, strict CSP & HTTP security headers |
-| OpenTelemetry / Jaeger, CI Gates & Benchmarks | Not Started | Planned Phases 7–8 |
+| Core technical & security documentation | **Completed** | `ARCHITECTURE.md`, `THREAT_MODEL.md`, `SECURITY.md`, `BENCHMARK.md`, `docs/DISASTER_RECOVERY.md` |
+| Control Plane API & PostgreSQL 16 + Alembic | **Implemented** | FastAPI app (`backend/`), `infra/docker-compose.yml`, migrator vs. restricted `agentshield_app` & `agentshield_readonly` roles, migrations `0001`–`0006`, verified backup/restore scripts |
+| Agent Identity & Admin RBAC | **Implemented** | Rotatable/expirable/revocable HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` mismatch defense, salted `scrypt` + HS256 JWT (`HttpOnly; SameSite=Lax` console cookie) & pluggable Auth0 OIDC RS256 JWKS with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`) |
+| Idempotency, Quotas & Session Taint Tracking | **Implemented** | `Idempotency-Key` deduplication (`200` + `202` approvals) & `409` conflict guard, PostgreSQL sliding-window rate/token quotas (`429`), server-side `ExecutionRun` taint propagation & cross-agent run-hijack blocking |
+| Schema Validation, Canonicalization & Redaction | **Implemented** | Strict Pydantic v2 (`extra="forbid"`), RFC 8785 canonicalizer, `sqlglot` read-only SQL AST allowlist, strengthened `RedactionPipeline` across audit, export, notifications, and OTel spans |
+| Append-Only Audit Log, Checkpoints & Export | **Implemented** | PostgreSQL `REVOKE UPDATE/DELETE` + immutability triggers on `audit_logs` & `audit_checkpoints`, SHA-256 hash chain, HMAC-SHA256 signed anchors, `/api/v1/audit/verify`, formula-neutralized CSV/JSON `/api/v1/audit/export` |
+| Policy Engine (`OPAPolicyEngine` + Rego v1) | **Implemented** | OPA 1.4.2 (`infra/docker-compose.yml`), `policies/agentshield/authz.rego`, immutable `policy_versions`, atomic activate/rollback, Rego Diff Viewer, `/api/v1/policies/simulate`, `sandbox_runner` role rule, fail-closed outage handling |
+| Hardened Docker Tool Sandbox & Egress Proxy | **Implemented** | `sandboxes/python-runner/` (UID `65532`, `--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, `--pids-limit`, SIGKILL timeout, unconditional removal), `SafeEgressProxy` (post-DNS IP blocklist, IP pinning + SNI, redirect re-validation), `CredentialBroker`, AST-validated `QuerySyntheticFinanceSQL` |
+| Governed MCP Adapter | **Implemented** | Official MCP SDK (`mcp==1.30.0`) adapter (`GovernedMCPTool`) with runtime RFC 8785 SHA-256 manifest pinning against rug-pull mutations + admin tool kill-switch (`PATCH /api/v1/tools/{id}/enabled`) |
+| Bound HITL Approval Workflow & Notifications | **Implemented** | Server-side `approvals` state machine (`202` pause, agent-scoped polling, RFC 8785 `binding_sha256`, TTL expiry `410`, separation of duties `403`, atomic single-use `APPROVED -> EXECUTING` lock `409`, mandatory pre-execution revalidation), `NotificationDispatcher` (mock, Resend authenticated-UI links, SSRF-guarded HMAC-SHA256 webhooks) |
+| Sample Agent Runtime (`MathBot`) | **Implemented** | OpenAI Agents SDK (`openai-agents==0.30.0`) + zero-cost deterministic `ScriptedModel` + HTTP `GatewayToolClient` |
+| Enterprise Frontend Console (Next.js 16 / TS / Tailwind) | **Implemented** | Overview, Live Activity SSE (`/activity`), Approval Queue (`/approvals`), Security Incidents (`/incidents`), Agents & Keys (`/agents`), Tool Registry (`/tools`), Policies & Simulator + Diff (`/policies`), Audit History + Export (`/audit`), Benchmarks (`/benchmarks`), System Config + OTel posture (`/settings`), Operator Login (`/login`), `HttpOnly` JWT cookie auth, strict CSP & HTTP security headers |
+| OpenTelemetry / Jaeger, CI Gates & DR Runbook | **Implemented** | Local Jaeger (`1.63.0`), `TelemetryManager` with mandatory `RedactingSpanProcessor` + `RedactingSpanExporter` & loopback-only default, HTTP/Gateway/OPA/HITL/Sandbox spans, 5-job GitHub Actions CI (`.github/workflows/ci.yml`), OWASP LLM/Web test matrix, verified Postgres backup/restore scripts & `docs/DISASTER_RECOVERY.md` |
+| Reproducible Security & Latency Benchmarks | Planned | Synthetic enterprise suite (`dev`/`held_out`) + AgentDojo adapter |

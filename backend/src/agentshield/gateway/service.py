@@ -40,6 +40,7 @@ from agentshield.sandbox.docker_executor import (
     SandboxUnavailableError,
 )
 from agentshield.sandbox.egress_proxy import SSRFBlockedError
+from agentshield.telemetry.tracing import TelemetryManager
 from agentshield.tools.mcp_adapter import MCPManifestMismatchError
 from agentshield.tools.registry import ToolRegistry
 from agentshield.tools.sql_tool import SQLValidationError
@@ -120,6 +121,7 @@ class GatewayService:
         redactor: RedactionPipeline,
         rate_limiter: PostgresRateLimiter | None = None,
         approval_service: ApprovalService | None = None,
+        telemetry: TelemetryManager | None = None,
     ) -> None:
         self._settings = settings
         self._tool_registry = tool_registry
@@ -128,6 +130,7 @@ class GatewayService:
         self._redactor = redactor
         self._rate_limiter = rate_limiter or PostgresRateLimiter(settings)
         self._approval_service = approval_service
+        self._telemetry = telemetry
 
     async def invoke(
         self,
@@ -139,8 +142,55 @@ class GatewayService:
         trace_id: str | None = None,
         idempotency_key: str | None = None,
     ) -> GatewayInvokeResponse:
-        started = time.perf_counter()
         resolved_trace_id = trace_id or uuid.uuid4().hex
+        if self._telemetry is None:
+            return await self._invoke_impl(
+                session,
+                request=request,
+                authorization_header=authorization_header,
+                claimed_agent_id=claimed_agent_id,
+                resolved_trace_id=resolved_trace_id,
+                idempotency_key=idempotency_key,
+            )
+        with self._telemetry.start_span(
+            "gateway.invoke",
+            tracer_name="agentshield.gateway",
+            attributes={
+                "agentshield.trace_id": resolved_trace_id,
+                "agentshield.tool_name": request.tool_name,
+            },
+        ) as span:
+            try:
+                response = await self._invoke_impl(
+                    session,
+                    request=request,
+                    authorization_header=authorization_header,
+                    claimed_agent_id=claimed_agent_id,
+                    resolved_trace_id=resolved_trace_id,
+                    idempotency_key=idempotency_key,
+                )
+                span.set_attribute("agentshield.decision", response.decision)
+                span.set_attribute("agentshield.status", response.status)
+                span.set_attribute("agentshield.matched_rules", response.matched_rule_ids)
+                span.set_attribute("agentshield.session_taints", response.session_taint_labels)
+                return response
+            except GatewayError as exc:
+                span.set_attribute("agentshield.decision", exc.decision)
+                span.set_attribute("agentshield.error_code", exc.error_code)
+                span.set_attribute("agentshield.matched_rules", exc.matched_rule_ids)
+                raise
+
+    async def _invoke_impl(
+        self,
+        session: AsyncSession,
+        *,
+        request: GatewayInvokeRequest,
+        authorization_header: str | None,
+        claimed_agent_id: str | None = None,
+        resolved_trace_id: str,
+        idempotency_key: str | None = None,
+    ) -> GatewayInvokeResponse:
+        started = time.perf_counter()
         request_id = uuid.uuid4().hex
 
         # 1. Authenticate & independently verify agent identity (fail closed -> 401)
@@ -521,10 +571,27 @@ class GatewayService:
         )
 
         try:
-            raw_output_model = await asyncio.wait_for(
-                runtime_tool.execute(validated_input),
-                timeout=timeout_seconds,
-            )
+            if self._telemetry is not None:
+                with self._telemetry.start_span(
+                    "gateway.tool.execute",
+                    tracer_name="agentshield.gateway",
+                    attributes={
+                        "agentshield.trace_id": resolved_trace_id,
+                        "tool.name": db_tool.name,
+                        "tool.transport": db_tool.transport,
+                        "tool.risk_tier": db_tool.risk_tier,
+                        "tool.sandbox_profile": db_tool.sandbox_profile,
+                    },
+                ):
+                    raw_output_model = await asyncio.wait_for(
+                        runtime_tool.execute(validated_input),
+                        timeout=timeout_seconds,
+                    )
+            else:
+                raw_output_model = await asyncio.wait_for(
+                    runtime_tool.execute(validated_input),
+                    timeout=timeout_seconds,
+                )
             validated_output = runtime_tool.output_model.model_validate(
                 raw_output_model.model_dump(mode="json")
             )
@@ -874,6 +941,25 @@ class GatewayService:
         return ephemeral_run
 
     async def _evaluate_policy_fail_closed(self, policy_input: PolicyInput) -> PolicyDecision:
+        if self._telemetry is None:
+            return await self._evaluate_policy_fail_closed_impl(policy_input)
+        with self._telemetry.start_span(
+            "policy.opa.evaluate",
+            tracer_name="agentshield.policy",
+            attributes={
+                "agentshield.trace_id": policy_input.trace_id,
+                "policy.engine": self._settings.policy_engine,
+                "policy.tool_name": policy_input.tool.name,
+                "policy.taint_labels": policy_input.session_taint_labels,
+            },
+        ) as span:
+            decision = await self._evaluate_policy_fail_closed_impl(policy_input)
+            span.set_attribute("policy.effect", decision.effect)
+            span.set_attribute("policy.version", decision.policy_version)
+            span.set_attribute("policy.matched_rules", decision.matched_rule_ids)
+            return decision
+
+    async def _evaluate_policy_fail_closed_impl(self, policy_input: PolicyInput) -> PolicyDecision:
         try:
             decision = await self._policy_engine.evaluate(policy_input)
             return PolicyDecision.model_validate(decision.model_dump())

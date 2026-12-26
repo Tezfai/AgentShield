@@ -325,6 +325,11 @@ export interface SystemConfigRecord {
   sql_statement_timeout_ms: number;
   llm_provider: string;
   openai_tracing_disabled: boolean;
+  otel_exporter_mode: string;
+  otel_service_name: string;
+  otel_otlp_endpoint: string;
+  otel_redaction_enforced: boolean;
+  otel_allow_external_export: boolean;
   credential_broker_scopes: string[];
   redaction_pattern_labels: string[];
 }

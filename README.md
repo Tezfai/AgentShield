@@ -9,7 +9,7 @@
 
 ## Project Status
 
-**Current Milestone:** **Phase 6 Complete — Full 11-View Enterprise Console, Policy Diff, Live Activity SSE, Security Incidents, Benchmarks UI, System Configuration, Audit CSV/JSON Export, `HttpOnly` JWT Login & Strict CSP/Security Headers.**
+**Current Milestone:** **Phase 7 Complete — OpenTelemetry Distributed Tracing with Mandatory Span Redaction Processor, Local Jaeger Export, OWASP Security Hardening, GitHub Actions CI Security Gates & Disaster Recovery Runbook.**
 
 - **Control Plane & Persistence:** FastAPI async API, PostgreSQL 16 (`infra/docker-compose.yml`) with separate migration (`agentshield_migrator`), restricted runtime (`agentshield_app`), and read-only SQL (`agentshield_readonly`) roles, Alembic migrations (`0001`–`0006`, including append-only `benchmark_runs`), strict Pydantic v2 validation, RFC 8785 JSON canonicalizer, and pre-persistence `RedactionPipeline`.
 - **Agent Identity, Admin RBAC & Key Lifecycle:** Rotatable, expirable, revocable 256-bit peppered HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` spoofing defense, salted `scrypt` + HS256 local JWT & pluggable Auth0 OIDC RS256 JWKS admin auth with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`), and OpenAI Agents SDK sample harness (`MathBot`).
@@ -18,7 +18,8 @@
 - **Cryptographically Bound HITL Approvals & Notifications:** Server-side `approvals` state machine (`202 Accepted` pause, agent-scoped polling, RFC 8785 `binding_sha256`, TTL expiry `410`, separation of duties `403`, atomic SQL single-use `APPROVED -> EXECUTING` lock `409`, mandatory pre-execution revalidation of binding/agent/keys/tool/OPA policy) plus `NotificationDispatcher` (mock, Resend email linking strictly to authenticated UI, and SSRF-guarded HMAC-SHA256 signed webhooks).
 - **Tamper-Evident Auditing & Compliance Export:** Append-only `audit_logs` and HMAC-SHA256 signed `audit_checkpoints` enforced by both PostgreSQL role revocation (`REVOKE UPDATE, DELETE`) and immutability triggers, advisory-locked SHA-256 hash chain, `/api/v1/audit/verify`, and formula-neutralized CSV/JSON compliance export (`/api/v1/audit/export`).
 - **Complete 11-View Enterprise Frontend Console:** Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS 4 console covering Overview, Live Activity & Execution Traces (non-buffering SSE), Approval Queue, Security Incidents, Agents & Keys (key rotation + suspend/activate), Tool Registry (kill-switch), Policies & Simulator (with interactive Rego Diff Viewer), Audit History (with checkpoint signing & CSV/JSON export), Benchmarks UI, System Configuration (secret-zero live posture), and Operator Sign-In (`/login`) storing signed JWTs strictly in `HttpOnly; SameSite=Lax` cookies with strict CSP and HTTP security headers.
-- **Upcoming:** OpenTelemetry/Jaeger with span redaction & GitHub Actions CI gates (Phase 7), and reproducible synthetic + AgentDojo security benchmarks (Phase 8).
+- **OpenTelemetry, CI Gates & Disaster Recovery:** Hardened local Jaeger (`jaegertracing/all-in-one:1.63.0`), `TelemetryManager` with non-disableable `RedactingSpanProcessor` + `RedactingSpanExporter` and loopback-only zero-exfiltration defaults, 5-job GitHub Actions CI workflow (`.github/workflows/ci.yml`), and verified PostgreSQL backup/restore scripts + [`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md).
+- **Upcoming:** Reproducible synthetic enterprise + AgentDojo security and latency benchmarks comparing M1–M4 defense tiers (Phase 8).
 
 ---
 
@@ -44,10 +45,9 @@ AgentShield mediates, governs, and audits AI agents interacting with external to
 | Document | Purpose |
 |---|---|
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Control Plane / Data Plane architecture, trust boundaries, sequence diagrams, data model, and API contracts. |
-| [`DECISIONS.md`](DECISIONS.md) | Architectural Decision Records (`ADR-001`–`ADR-009`), alternatives evaluated, and tradeoffs. |
-| [`ROADMAP.md`](ROADMAP.md) | Phased implementation milestones, dependencies, and verification criteria. |
 | [`THREAT_MODEL.md`](THREAT_MODEL.md) | Assets, trust boundaries, attacker profiles, 14 threat scenarios, mitigations, and residual risks. |
 | [`SECURITY.md`](SECURITY.md) | Implemented & planned security controls, honest mechanism limitations, incident response, and responsible testing rules. |
+| [`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md) | PostgreSQL backup/restore procedures, audit chain verification, key rotation, and incident containment playbooks. |
 | [`BENCHMARK.md`](BENCHMARK.md) | Evaluation methodology, 4 defense configurations, metric formulas, `dev`/`held_out` split, and results registry. |
 | [`.env.example`](.env.example) | Complete environment configuration template with safe placeholders only. |
 
@@ -58,7 +58,7 @@ AgentShield mediates, governs, and audits AI agents interacting with external to
 Prerequisites: **Python 3.12+**, **`uv`**, **Node.js 22+**, and **Docker Compose**.
 
 ```bash
-# 1. Start local PostgreSQL 16 (127.0.0.1:5432) and OPA 1.4.2 (127.0.0.1:8181)
+# 1. Start local PostgreSQL 16 (5432), OPA 1.4.2 (8181), and Jaeger (UI 16686 / OTLP 4318)
 docker compose -f infra/docker-compose.yml up -d
 
 # 2. Build the hardened ephemeral Python tool sandbox image
@@ -73,18 +73,19 @@ uv run alembic upgrade head
 DATABASE_MIGRATION_URL="postgresql+asyncpg://agentshield_migrator:agentshield_local_migrator_dev@127.0.0.1:5432/agentshield_test" \
   uv run alembic upgrade head
 
-# 4. Run full backend verification (unit, PostgreSQL + OPA security, Agents SDK, lint, mypy, bandit)
+# 5. Run full backend verification (unit, PostgreSQL + OPA + sandbox + OWASP + OTel, lint, mypy, bandit, pip-audit)
 uv run pytest -v
 uv run ruff check src tests
 uv run mypy src tests
 uv run bandit -c pyproject.toml -r src
+uv run pip-audit --local
 
-# 5. Start FastAPI Control Plane locally
+# 6. Start FastAPI Control Plane locally (set OTEL_EXPORTER_MODE=otlp_http to stream redacted spans to Jaeger)
 uv run uvicorn agentshield.api.app:app --host 127.0.0.1 --port 8000
 
-# 6. Verify & run Next.js TypeScript Enterprise Console (in a second terminal)
+# 7. Verify & run Next.js TypeScript Enterprise Console (in a second terminal)
 cd ../frontend && npm ci
-npx tsc --noEmit && npm run lint && npm run build
+npx tsc --noEmit && npm run lint && npm run build && npm audit --audit-level=moderate
 npm run dev
 ```
 

@@ -127,13 +127,13 @@ export default function BenchmarksPage() {
             <Info className="w-4 h-4 text-teal-700" />
             {loading
               ? "Loading persisted benchmark runs..."
-              : "No Benchmark Runs Executed Yet (Scheduled for Phase 8)"}
+              : "No Benchmark Runs Recorded Yet"}
           </div>
           <p className="text-xs text-slate-600 leading-relaxed">
-            AgentShield never renders fabricated or hardcoded benchmark scores. Once the Phase 8
-            reproducible Synthetic Enterprise Suite and AgentDojo harness execute, immutable
-            manifests and raw JSONL measurements stored in{" "}
-            <span className="font-mono">benchmark_runs</span> will appear here automatically.
+            AgentShield never renders fabricated or hardcoded benchmark scores. Run the reproducible
+            Synthetic Enterprise Suite or AgentDojo evaluation harness to record immutable manifests
+            and raw JSONL measurements into{" "}
+            <span className="font-mono">benchmark_runs</span>.
           </p>
         </div>
       ) : (

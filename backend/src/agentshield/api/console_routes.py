@@ -538,6 +538,11 @@ def build_console_router() -> APIRouter:
             sql_statement_timeout_ms=settings.sql_statement_timeout_ms,
             llm_provider=settings.llm_provider,
             openai_tracing_disabled=settings.openai_tracing_disabled,
+            otel_exporter_mode=settings.otel_exporter_mode,
+            otel_service_name=settings.otel_service_name,
+            otel_otlp_endpoint=request.app.state.telemetry.otlp_endpoint,
+            otel_redaction_enforced=request.app.state.telemetry.redaction_enforced,
+            otel_allow_external_export=settings.otel_allow_external_export,
             credential_broker_scopes=broker.list_scopes(),
             redaction_pattern_labels=[label for label, _ in VALUE_PATTERNS],
         )

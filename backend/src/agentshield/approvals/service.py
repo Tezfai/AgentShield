@@ -41,6 +41,7 @@ from agentshield.policy.interface import (
     ToolPolicyResource,
 )
 from agentshield.redaction.redactor import RedactionPipeline
+from agentshield.telemetry.tracing import TelemetryManager
 from agentshield.tools.registry import ToolRegistry
 
 ApprovalDecisionAction = Literal["APPROVED", "REJECTED"]
@@ -177,6 +178,7 @@ class ApprovalService:
         audit_service: AuditService,
         redactor: RedactionPipeline,
         notifier: NotificationDispatcher,
+        telemetry: TelemetryManager | None = None,
     ) -> None:
         self._settings = settings
         self._tool_registry = tool_registry
@@ -184,6 +186,7 @@ class ApprovalService:
         self._audit = audit_service
         self._redactor = redactor
         self._notifier = notifier
+        self._telemetry = telemetry
 
     async def create_pending_approval(
         self,
@@ -201,6 +204,62 @@ class ApprovalService:
         ttl_seconds: int | None = None,
     ) -> Approval:
         """Persist a cryptographically bound PENDING approval, audit it, and notify approvers."""
+        if self._telemetry is None:
+            return await self._create_pending_approval_impl(
+                session,
+                trace_id=trace_id,
+                request_id=request_id,
+                run=run,
+                agent=agent,
+                db_tool=db_tool,
+                canonical_args=canonical_args,
+                canonical_args_sha256=canonical_args_sha256,
+                decision=decision,
+                acting_user_id=acting_user_id,
+                ttl_seconds=ttl_seconds,
+            )
+        with self._telemetry.start_span(
+            "approval.create",
+            tracer_name="agentshield.approvals",
+            attributes={
+                "agentshield.trace_id": trace_id,
+                "agentshield.agent_id": str(agent.id),
+                "agentshield.tool_name": db_tool.name,
+                "approval.policy_version": decision.policy_version,
+            },
+        ) as span:
+            approval = await self._create_pending_approval_impl(
+                session,
+                trace_id=trace_id,
+                request_id=request_id,
+                run=run,
+                agent=agent,
+                db_tool=db_tool,
+                canonical_args=canonical_args,
+                canonical_args_sha256=canonical_args_sha256,
+                decision=decision,
+                acting_user_id=acting_user_id,
+                ttl_seconds=ttl_seconds,
+            )
+            span.set_attribute("approval.id", str(approval.id))
+            span.set_attribute("approval.status", approval.status)
+            return approval
+
+    async def _create_pending_approval_impl(
+        self,
+        session: AsyncSession,
+        *,
+        trace_id: str,
+        request_id: str,
+        run: ExecutionRun,
+        agent: Agent,
+        db_tool: Tool,
+        canonical_args: dict[str, Any],
+        canonical_args_sha256: str,
+        decision: PolicyDecision,
+        acting_user_id: str | None,
+        ttl_seconds: int | None = None,
+    ) -> Approval:
         now = datetime.now(UTC)
         resolved_ttl = ttl_seconds or self._settings.approval_default_ttl_seconds
         expires_at = now + timedelta(seconds=resolved_ttl)
@@ -382,6 +441,44 @@ class ApprovalService:
         principal: AdminPrincipal,
     ) -> Approval:
         """Decide a PENDING approval with separation of duties, atomic claim, and revalidation."""
+        if self._telemetry is None:
+            return await self._decide_approval_impl(
+                session,
+                approval_id=approval_id,
+                decision=decision,
+                note=note,
+                principal=principal,
+            )
+        with self._telemetry.start_span(
+            "approval.decide",
+            tracer_name="agentshield.approvals",
+            attributes={
+                "approval.id": str(approval_id),
+                "approval.requested_decision": decision,
+                "approval.actor_id": principal.actor_id,
+                "approval.actor_role": principal.role,
+            },
+        ) as span:
+            updated = await self._decide_approval_impl(
+                session,
+                approval_id=approval_id,
+                decision=decision,
+                note=note,
+                principal=principal,
+            )
+            span.set_attribute("approval.final_status", updated.status)
+            span.set_attribute("agentshield.trace_id", updated.trace_id)
+            return updated
+
+    async def _decide_approval_impl(
+        self,
+        session: AsyncSession,
+        *,
+        approval_id: uuid.UUID,
+        decision: ApprovalDecisionAction,
+        note: str,
+        principal: AdminPrincipal,
+    ) -> Approval:
         res = await session.execute(select(Approval).where(Approval.id == approval_id))
         approval = res.scalar_one_or_none()
         if approval is None:
