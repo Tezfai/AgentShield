@@ -5,7 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,12 +38,19 @@ class Settings(BaseSettings):
         )
     )
 
-    # Policy Engine (Phase 2 OPA/Rego primary; Phase 1 baseline retained as pluggable option)
+    # Policy Engine (OPA/Rego primary; Phase 1 baseline retained as pluggable option)
     policy_engine: Literal["phase1_baseline", "opa"] = "opa"
     opa_url: str = "http://127.0.0.1:8181"
     opa_timeout_ms: int = Field(default=1000, ge=50, le=30000)
     policy_fail_closed: bool = True
     default_policy_path: str = "../policies/agentshield/authz.rego"
+
+    # Admin Auth & OIDC / RBAC
+    admin_auth_mode: Literal["local", "auth0"] = "local"
+    allow_bootstrap_admin_token: bool = True
+    auth0_domain: str | None = None
+    auth0_audience: str | None = None
+    auth0_roles_claim: str = "https://agentshield.local/roles"
 
     # Cryptographic keys & peppers (never printed or logged)
     agent_key_pepper: SecretStr = Field(
@@ -55,11 +62,16 @@ class Settings(BaseSettings):
     jwt_signing_secret: SecretStr = Field(
         default=SecretStr("dev-only-jwt-secret-replace-with-64-hex-chars-in-env")
     )
+    jwt_access_token_ttl_minutes: int = Field(default=30, ge=1, le=1440)
     audit_signing_key: SecretStr = Field(
         default=SecretStr("dev-only-audit-key-replace-with-64-hex-chars-in-env")
     )
+    crypto_key_id: str = Field(default="v1", min_length=1, max_length=32)
 
-    # Tool execution bounds
+    # Quotas, Idempotency & Tool execution bounds
+    default_max_calls_per_minute: int = Field(default=60, ge=1, le=10000)
+    default_max_tokens_per_hour: int = Field(default=100000, ge=100, le=100_000_000)
+    idempotency_ttl_hours: int = Field(default=24, ge=1, le=168)
     tool_default_timeout_ms: int = Field(default=5000, ge=100, le=60000)
     max_payload_bytes: int = Field(default=65536, ge=1024, le=1048576)
     max_json_depth: int = Field(default=10, ge=2, le=32)
@@ -77,12 +89,29 @@ class Settings(BaseSettings):
             raise ValueError("POLICY_FAIL_CLOSED cannot be disabled; fail-closed is non-negotiable")
         return value
 
-    @field_validator("agent_key_pepper", "admin_bootstrap_token")
+    @field_validator(
+        "agent_key_pepper",
+        "admin_bootstrap_token",
+        "jwt_signing_secret",
+        "audit_signing_key",
+    )
     @classmethod
     def validate_non_empty_secret(cls, value: SecretStr) -> SecretStr:
         if len(value.get_secret_value().strip()) < 16:
             raise ValueError("Security secrets must be at least 16 characters long")
         return value
+
+    @model_validator(mode="after")
+    def enforce_production_security_invariants(self) -> Settings:
+        if self.app_env == "production" and self.allow_bootstrap_admin_token:
+            raise ValueError(
+                "ALLOW_BOOTSTRAP_ADMIN_TOKEN must be false in production; use JWT/OIDC RBAC"
+            )
+        if self.admin_auth_mode == "auth0" and (not self.auth0_domain or not self.auth0_audience):
+            raise ValueError(
+                "AUTH0_DOMAIN and AUTH0_AUDIENCE are required when ADMIN_AUTH_MODE=auth0"
+            )
+        return self
 
     @property
     def cors_origins_list(self) -> list[str]:

@@ -1,8 +1,9 @@
-"""Append-only, hash-chained, pre-redacted audit logging and chain verification."""
+"""Append-only, hash-chained, pre-redacted audit logging and signed checkpoint verification."""
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -11,7 +12,7 @@ from typing import Any
 from sqlalchemy import desc, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agentshield.db.models import AuditLog
+from agentshield.db.models import AuditCheckpoint, AuditLog
 from agentshield.gateway.canonicalizer import canonicalize_json
 from agentshield.redaction.redactor import RedactionPipeline
 
@@ -22,7 +23,7 @@ AUDIT_CHAIN_ADVISORY_LOCK_KEY = 724910384719283746
 
 @dataclass(frozen=True)
 class ChainVerificationResult:
-    """Result of full cryptographic audit-log chain verification."""
+    """Result of full cryptographic audit-log chain and signed checkpoint verification."""
 
     valid: bool
     checked_count: int
@@ -30,6 +31,24 @@ class ChainVerificationResult:
     head_hash: str
     first_broken_seq_id: int | None = None
     reason: str | None = None
+    checkpoints_checked: int = 0
+    checkpoints_valid: bool = True
+
+
+def compute_checkpoint_signature(
+    *,
+    signing_key: str,
+    key_id: str,
+    through_seq_id: int,
+    chain_head_hash: str,
+) -> str:
+    """Compute HMAC-SHA256 anchor signature over checkpoint sequence boundary and head hash."""
+    material = f"{key_id}|{through_seq_id}|{chain_head_hash}".encode()
+    return hmac.new(
+        key=signing_key.encode("utf-8"),
+        msg=material,
+        digestmod=hashlib.sha256,
+    ).hexdigest()
 
 
 def compute_audit_entry_hash(
@@ -69,7 +88,7 @@ def compute_audit_entry_hash(
 
 
 class AuditService:
-    """Appends redacted, hash-chained audit records and verifies chain integrity."""
+    """Appends redacted, hash-chained audit records and manages signed audit checkpoints."""
 
     def __init__(self, redactor: RedactionPipeline) -> None:
         self._redactor = redactor
@@ -90,7 +109,6 @@ class AuditService:
         payload: dict[str, Any] | None = None,
     ) -> AuditLog:
         """Append a tamper-evident audit entry inside the caller's DB transaction."""
-        # Serialize chain head reads across concurrent writers using a PG transaction lock
         await session.execute(
             text("SELECT pg_advisory_xact_lock(:lock_key)"),
             {"lock_key": AUDIT_CHAIN_ADVISORY_LOCK_KEY},
@@ -147,13 +165,70 @@ class AuditService:
         await session.flush()
         return record
 
-    async def verify_chain(self, session: AsyncSession) -> ChainVerificationResult:
-        """Recompute and verify every hash link across the entire audit_logs sequence."""
+    async def create_checkpoint(
+        self,
+        session: AsyncSession,
+        *,
+        actor_id: str,
+        signing_key: str,
+        key_id: str,
+    ) -> AuditCheckpoint:
+        """Verify chain integrity and anchor the head with an HMAC-SHA256 signature."""
+        verification = await self.verify_chain(session, signing_key=signing_key)
+        if not verification.valid:
+            raise ValueError(
+                f"Cannot create checkpoint on invalid audit chain: {verification.reason}"
+            )
+        if verification.last_seq_id is None:
+            raise ValueError("Cannot create checkpoint on an empty audit_logs table")
+
+        existing = await session.execute(
+            select(AuditCheckpoint).where(
+                AuditCheckpoint.through_seq_id == verification.last_seq_id
+            )
+        )
+        found = existing.scalar_one_or_none()
+        if found is not None:
+            return found
+
+        signature = compute_checkpoint_signature(
+            signing_key=signing_key,
+            key_id=key_id,
+            through_seq_id=verification.last_seq_id,
+            chain_head_hash=verification.head_hash,
+        )
+        checkpoint = AuditCheckpoint(
+            through_seq_id=verification.last_seq_id,
+            chain_head_hash=verification.head_hash,
+            key_id=key_id,
+            signature_hmac=signature,
+            created_by=actor_id,
+        )
+        session.add(checkpoint)
+        await session.flush()
+        await session.commit()
+        return checkpoint
+
+    async def list_checkpoints(self, session: AsyncSession) -> list[AuditCheckpoint]:
+        result = await session.execute(
+            select(AuditCheckpoint).order_by(desc(AuditCheckpoint.through_seq_id))
+        )
+        return list(result.scalars().all())
+
+    async def verify_chain(
+        self,
+        session: AsyncSession,
+        *,
+        signing_key: str | None = None,
+    ) -> ChainVerificationResult:
+        """Recompute every hash link and verify all signed audit checkpoints."""
         result = await session.execute(select(AuditLog).order_by(AuditLog.seq_id.asc()))
         rows = list(result.scalars().all())
 
         expected_prev = GENESIS_HASH
         last_seq: int | None = None
+        hash_by_seq: dict[int, str] = {}
+
         for row in rows:
             if row.prev_hash != expected_prev:
                 return ChainVerificationResult(
@@ -163,6 +238,8 @@ class AuditService:
                     head_hash=expected_prev,
                     first_broken_seq_id=row.seq_id,
                     reason="prev_hash linkage mismatch",
+                    checkpoints_checked=0,
+                    checkpoints_valid=False,
                 )
             recomputed = compute_audit_entry_hash(
                 prev_hash=row.prev_hash,
@@ -187,13 +264,40 @@ class AuditService:
                     head_hash=expected_prev,
                     first_broken_seq_id=row.seq_id,
                     reason="entry_hash content digest mismatch",
+                    checkpoints_checked=0,
+                    checkpoints_valid=False,
                 )
             expected_prev = row.entry_hash
             last_seq = row.seq_id
+            hash_by_seq[row.seq_id] = row.entry_hash
+
+        checkpoints = await self.list_checkpoints(session)
+        checkpoints_valid = True
+        broken_reason: str | None = None
+        for cp in checkpoints:
+            recorded_hash = hash_by_seq.get(cp.through_seq_id)
+            if recorded_hash is None or recorded_hash != cp.chain_head_hash:
+                checkpoints_valid = False
+                broken_reason = f"checkpoint seq #{cp.through_seq_id} does not match audit_logs"
+                break
+            if signing_key is not None:
+                expected_sig = compute_checkpoint_signature(
+                    signing_key=signing_key,
+                    key_id=cp.key_id,
+                    through_seq_id=cp.through_seq_id,
+                    chain_head_hash=cp.chain_head_hash,
+                )
+                if not hmac.compare_digest(expected_sig, cp.signature_hmac):
+                    checkpoints_valid = False
+                    broken_reason = f"checkpoint seq #{cp.through_seq_id} HMAC signature invalid"
+                    break
 
         return ChainVerificationResult(
-            valid=True,
+            valid=checkpoints_valid,
             checked_count=len(rows),
             last_seq_id=last_seq,
             head_hash=expected_prev,
+            reason=broken_reason,
+            checkpoints_checked=len(checkpoints),
+            checkpoints_valid=checkpoints_valid,
         )

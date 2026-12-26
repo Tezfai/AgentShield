@@ -10,8 +10,8 @@ This roadmap tracks implementation milestones, dependencies, verification gates,
 |---|---|---|---|
 | **Phase 1** | Core Control Plane, Identity Foundation & Sample Agent/Tool | **Completed** | PostgreSQL 16 |
 | **Phase 2** | Deterministic Policy Engine (OPA/Rego), Versioning & Initial UI | **Completed** | Phase 1 + OPA 1.4.2 |
-| **Phase 3** | Auth Hardening, Quotas, Idempotency & Session Taint Tracking | **Next** | Phase 2 |
-| **Phase 4** | Hardened Docker Sandbox Isolation, Egress Proxy & MCP Adapter | Planned | Phase 3 |
+| **Phase 3** | Auth Hardening, Quotas, Idempotency & Session Taint Tracking | **Completed** | Phase 2 |
+| **Phase 4** | Hardened Docker Sandbox Isolation, Egress Proxy & MCP Adapter | **Next** | Phase 3 |
 | **Phase 5** | Cryptographically Bound HITL Approval Workflow & Notifications | Planned | Phase 4 |
 | **Phase 6** | Full Enterprise Frontend Console (11 Views) & Admin OIDC/Auth0 | Planned | Phase 5 |
 | **Phase 7** | OpenTelemetry/Jaeger, Security Hardening & OWASP/CI Gates | Planned | Phase 6 |
@@ -31,7 +31,7 @@ This roadmap tracks implementation milestones, dependencies, verification gates,
 - **Scope:** Hardened OPA 1.4.2 sidecar (`infra/docker-compose.yml`), Rego v1 default-deny authorization bundle (`policies/agentshield/authz.rego`) + `opa test` suite; immutable `policy_versions` table with single-active PostgreSQL partial unique index; `OPAPolicyEngine` & `PolicyService` with isolated compile validation, atomic activate/rollback, dry-run simulation (`/api/v1/policies/simulate`), and fail-closed outage handling; `/api/v1/dashboard/summary`; Next.js 16 + TypeScript + Tailwind CSS 4 console (Overview, Agents & Keys, Tool Registry, Policies & Simulator, Audit History) via an allowlisted server-side API proxy.
 - **Verification:** `opa test` (9/9), Pytest (17/17), `ruff`, `mypy --strict`, `bandit`, `tsc --noEmit`, `eslint`, `next build`, and live full-stack end-to-end smoke test.
 
-### Phase 3: Auth Hardening, Quotas, Idempotency & Session Taint Tracking
+### Phase 3: Auth Hardening, Quotas, Idempotency & Session Taint Tracking — **Completed**
 
 - **Scope:**
   - Full Agent Identity lifecycle: multi-key rotation with grace windows, key expiration (`expires_at`), and instant revocation.

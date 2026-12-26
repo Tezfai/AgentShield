@@ -12,6 +12,7 @@ from agentshield.gateway.canonicalizer import canonical_sha256
 RiskTier = Literal["low", "medium", "high", "critical"]
 SideEffectType = Literal["read_only", "write", "destructive", "external_egress"]
 TransportType = Literal["builtin", "mcp"]
+SensitivityLevel = Literal["public", "internal", "confidential", "restricted"]
 
 
 class BaseTool[InputT: BaseModel, OutputT: BaseModel](abc.ABC):
@@ -23,6 +24,7 @@ class BaseTool[InputT: BaseModel, OutputT: BaseModel](abc.ABC):
     transport: TransportType = "builtin"
     risk_tier: RiskTier = "low"
     side_effect_type: SideEffectType = "read_only"
+    output_sensitivity: SensitivityLevel = "public"
     sandbox_profile: str = "restricted"
     input_model: type[InputT]
     output_model: type[OutputT]

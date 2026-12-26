@@ -1,7 +1,7 @@
 # AgentShield Architecture
 
-> **Current Implementation Status:** **Phase 2 — OPA/Rego Deterministic Policy Engine, Immutable Policy Versioning, Dry-Run Policy Simulator & Initial Next.js/TypeScript Enterprise Console Implemented and Verified.**
-> Admin OIDC/RBAC & quotas/taint tracking (Phase 3), Docker sandboxing & MCP (Phase 4), HITL approvals (Phase 5), remaining frontend views & SSE (Phase 6), OpenTelemetry/Jaeger (Phase 7), and reproducible benchmarks (Phase 8) remain **Planned**. See Section 7 for the exact per-component status.
+> **Current Implementation Status:** **Phase 3 — Auth Hardening (Key Rotation, Local JWT & Auth0 OIDC RBAC), Idempotency Anti-Replay, Sliding-Window Quotas, Server-Side Session Taint Tracking & Signed Audit Checkpoints Implemented and Verified.**
+> Hardened Docker tool sandboxing & MCP (Phase 4), HITL approvals (Phase 5), remaining frontend views & SSE (Phase 6), OpenTelemetry/Jaeger (Phase 7), and reproducible benchmarks (Phase 8) remain **Planned**. See Section 7 for exact per-component status.
 
 ---
 
@@ -274,9 +274,10 @@ agentshield/
 |---|---|---|
 | Core technical & security documentation | **Completed** | `ARCHITECTURE.md`, `DECISIONS.md`, `THREAT_MODEL.md`, `SECURITY.md`, `BENCHMARK.md`, `ROADMAP.md` |
 | Control Plane API & PostgreSQL 16 + Alembic | **Implemented (Phase 1)** | FastAPI app (`backend/`), `infra/docker-compose.yml`, migrator vs. restricted `agentshield_app` roles |
-| Agent Identity & Authentication | **Implemented — Core (Phase 1)** | Peppered HMAC-SHA256 keys (`agent_keys`), `X-Agent-ID` mismatch defense, instant key revocation; full rotation/OIDC RBAC in Phase 3 |
+| Agent Identity & Admin RBAC | **Implemented (Phases 1 & 3)** | Rotatable/expirable/revocable HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` mismatch defense, salted `scrypt` + HS256 JWT & pluggable Auth0 OIDC RS256 JWKS with 4-role RBAC |
+| Idempotency, Quotas & Session Taint Tracking | **Implemented (Phase 3)** | `Idempotency-Key` deduplication & `409` conflict guard, PostgreSQL sliding-window rate/token quotas (`429`), server-side `ExecutionRun` taint propagation & cross-agent run-hijack blocking |
 | Schema Validation, Canonicalization & Redaction | **Implemented (Phase 1)** | Strict Pydantic v2 (`extra="forbid"`), RFC 8785 canonicalizer, pre-persistence `RedactionPipeline` |
-| Append-Only Tamper-Evident Audit Log | **Implemented (Phase 1)** | PostgreSQL `REVOKE UPDATE/DELETE` + `trg_audit_logs_immutable` trigger + advisory-locked SHA-256 hash chain + `/api/v1/audit/verify` |
+| Append-Only Audit Log & Signed Checkpoints | **Implemented (Phases 1 & 3)** | PostgreSQL `REVOKE UPDATE/DELETE` + immutability triggers on `audit_logs` & `audit_checkpoints`, SHA-256 hash chain, HMAC-SHA256 signed anchors, `/api/v1/audit/verify` |
 | Policy Engine (`OPAPolicyEngine` + Rego v1) | **Implemented (Phase 2)** | OPA 1.4.2 (`infra/docker-compose.yml`), `policies/agentshield/authz.rego`, immutable `policy_versions`, atomic activate/rollback, `/api/v1/policies/simulate`, fail-closed outage handling |
 | Sample Agent Runtime (`MathBot`) | **Implemented (Phase 1)** | OpenAI Agents SDK (`openai-agents==0.30.0`) + zero-cost deterministic `ScriptedModel` + HTTP `GatewayToolClient` |
 | Enterprise Frontend (Next.js 16 / TS / Tailwind) | **Initial 5 Views Implemented (Phase 2)** | Overview, Agents & Keys, Tool Registry, Policies & Simulator, Audit History via allowlisted server-side proxy (`/api/control-plane`); remaining 6 views & SSE in Phase 6 |

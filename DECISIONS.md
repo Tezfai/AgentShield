@@ -12,7 +12,7 @@ This document records the core architectural and technology decisions for AgentS
 | [ADR-002](#adr-002-agent-orchestration--openai-agents-sdk-with-deterministic-scripted-harness) | Agent Orchestration: OpenAI Agents SDK + Deterministic Scripted Harness | **Implemented (Phase 1)** |
 | [ADR-003](#adr-003-control-plane--data-plane-topology--hardened-docker-sandbox-isolation) | Control/Data Plane Topology & Hardened Docker Sandbox Isolation | Accepted (Gateway boundary Phase 1; Sandbox Phase 4) |
 | [ADR-004](#adr-004-persistence--postgresql-16--sqlalchemy-2x--alembic-single-authoritative-model) | Persistence: PostgreSQL 16 + SQLAlchemy 2.x + Alembic & Single Authoritative Policy Model | **Implemented (Phases 1–2)** |
-| [ADR-005](#adr-005-identity--auth--peppered-hmac-agent-keys--oidcjwt-admin-rbac) | Identity & Auth: Peppered HMAC/JWT Agent Keys + Pluggable OIDC/Auth0 Admin RBAC | In Progress (Agent HMAC keys Phase 1; OIDC/RBAC Phase 3) |
+| [ADR-005](#adr-005-identity--auth--peppered-hmac-agent-keys--oidcjwt-admin-rbac) | Identity & Auth: Peppered HMAC/JWT Agent Keys + Pluggable OIDC/Auth0 Admin RBAC | **Implemented (Phases 1 & 3)** |
 | [ADR-006](#adr-006-frontend--nextjs-app-router--typescript--tailwind-css--rest--sse) | Frontend: Next.js App Router + TypeScript + Tailwind CSS + Typed REST & SSE | **Initial 5 Views Implemented (Phase 2); Full Console Phase 6** |
 | [ADR-007](#adr-007-security-first-phase-sequencing--identity--default-deny-foundation-early) | Security-First Phase Sequencing: Identity & Default-Deny Mediation in Phase 1 | **Implemented (Phase 1)** |
 | [ADR-008](#adr-008-observability-notifications-redis-mcp--external-tracing-boundaries) | Observability (OTel/Jaeger), Notifications (Resend/Webhooks), Defer Redis & External SaaS Tracing, Governed MCP | Accepted (Phases 4–7) |
@@ -65,7 +65,7 @@ This document records the core architectural and technology decisions for AgentS
 
 ## ADR-005: Identity & Auth — Peppered HMAC Agent Keys + OIDC/JWT Admin RBAC
 
-- **Status:** In Progress (Agent HMAC keys Phase 1; Key rotation & OIDC/RBAC Phase 3)
+- **Status:** Implemented (Phases 1 & 3)
 - **Context:** Running password-hashing algorithms like `bcrypt` on every high-frequency agent tool invocation adds CPU latency and creates a DoS vector, while storing a single key column prevents zero-downtime rotation.
 - **Decision:**
   - **Agents:** Store rotatable, expirable, revocable 256-bit API keys in `agent_keys`, verified in constant time via server-peppered HMAC-SHA256 (`hmac.compare_digest`), paired with `X-Agent-ID` mismatch rejection.

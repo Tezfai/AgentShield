@@ -63,7 +63,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
           <div className="flex items-center justify-between">
             <span>Phase</span>
-            <span className="font-mono text-slate-300">2 / OPA-Rego</span>
+            <span className="font-mono text-slate-300">3 / Hardened</span>
           </div>
         </div>
       </aside>

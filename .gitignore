@@ -28,7 +28,7 @@ credentials.json
 service-account*.json
 
 # ------------------------------------------------------------------------------
-# Local-Only Planning & Internal Development Docs (Keep Local, Never Push)
+# Local Working Notes & Uncommitted Specs
 # ------------------------------------------------------------------------------
 ARCHITECTURE_GUIDE.md
 AGENTS.md
