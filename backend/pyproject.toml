@@ -1,0 +1,71 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentshield-backend"
+version = "0.1.0"
+description = "AgentShield Enterprise AI Agent Security and Governance Control Plane"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.14.0,<2.0.0",
+    "asyncpg>=0.30.0,<1.0.0",
+    "fastapi>=0.115.0,<1.0.0",
+    "httpx>=0.28.0,<1.0.0",
+    "openai-agents>=0.0.15,<1.0.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "pydantic-settings>=2.7.0,<3.0.0",
+    "sqlalchemy[asyncio]>=2.0.36,<3.0.0",
+    "uvicorn[standard]>=0.34.0,<1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "bandit>=1.8.0,<2.0.0",
+    "mypy>=1.14.0,<2.0.0",
+    "pytest>=8.3.0,<9.0.0",
+    "pytest-asyncio>=0.25.0,<1.0.0",
+    "ruff>=0.9.0,<1.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentshield"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+filterwarnings = [
+    "error::DeprecationWarning:agentshield.*",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "A", "C4", "DTZ", "S", "T20", "RUF"]
+ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S105", "S106", "S107"]
+"src/agentshield/db/migrations/versions/*.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["agents.*"]
+ignore_missing_imports = true
+
+[tool.bandit]
+targets = ["src/agentshield"]
+skips = []
