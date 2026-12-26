@@ -1,7 +1,7 @@
 # AgentShield Architecture
 
-> **Current Implementation Status:** **Phase 4 — Hardened Docker Sandbox Isolation, Control-Plane Credential Broker, SSRF-Guarded Egress Proxy, AST-Validated Read-Only SQL Tool & Governed MCP Adapter (SHA-256 Manifest Pinning) Implemented and Verified.**
-> Cryptographically bound HITL approvals (Phase 5), remaining frontend views & SSE (Phase 6), OpenTelemetry/Jaeger (Phase 7), and reproducible benchmarks (Phase 8) remain **Planned**. See Section 7 for exact per-component status.
+> **Current Implementation Status:** **Phase 5 — Cryptographically Bound HITL Approval Workflow, Pre-Execution Revalidation, Notification Dispatcher (Mock / Resend / SSRF-Guarded Signed Webhooks) & Approval Queue UI Implemented and Verified.**
+> Remaining frontend console views & SSE (Phase 6), OpenTelemetry/Jaeger & CI gates (Phase 7), and reproducible benchmarks (Phase 8) remain **Planned**. See Section 7 for exact per-component status.
 
 ---
 
@@ -242,21 +242,21 @@ agentshield/
 │   │   ├── auth/              # Agent key HMAC/JWT verification, Admin OIDC/RBAC
 │   │   ├── gateway/           # Central mediation pipeline, RFC 8785 canonicalizer
 │   │   ├── policy/            # Pluggable PolicyEngine, OPA adapter, versioning service
-│   │   ├── approvals/         # (Planned — Phase 5) Bound HITL approval state machine
+│   │   ├── approvals/         # Bound HITL approval state machine & pre-execution revalidation
 │   │   ├── sandbox/           # Hardened Docker executor & SSRF-guarded SafeEgressProxy
 │   │   ├── credentials/       # Control-plane CredentialBroker (scope isolation + redaction)
 │   │   ├── redaction/         # Secret/PII redactor & OTel span processor
 │   │   ├── audit/             # Append-only hash-chained audit writer & verifier
 │   │   ├── agents/            # OpenAI Agents SDK & deterministic ScriptedModel harness
 │   │   ├── tools/             # Built-in, sandboxed, read-only SQL & governed MCP adapter
-│   │   ├── notifications/     # (Planned — Phase 5) Resend & signed webhook dispatcher
-│   │   ├── db/                # SQLAlchemy 2.x models & Alembic migrations (0001–0004)
+│   │   ├── notifications/     # Mock, Resend email & SSRF-guarded HMAC-signed webhooks
+│   │   ├── db/                # SQLAlchemy 2.x models & Alembic migrations (0001–0005)
 │   │   └── config/            # Pydantic BaseSettings typed configuration
-│   └── tests/                 # Unit, integration, authorization, sandbox & MCP tests
+│   └── tests/                 # Unit, integration, authorization, sandbox, MCP & HITL tests
 │
 ├── frontend/                  # Next.js 16 App Router + TypeScript + Tailwind CSS 4
 │   └── src/
-│       ├── app/               # App Router pages & allowlisted server-side API proxy
+│       ├── app/               # App Router pages (incl. /approvals) & allowlisted API proxy
 │       ├── components/        # Enterprise console layout & status badges
 │       └── lib/               # Strict TypeScript API client & contracts
 │
@@ -273,15 +273,15 @@ agentshield/
 | Component | Status | Notes |
 |---|---|---|
 | Core technical & security documentation | **Completed** | `ARCHITECTURE.md`, `DECISIONS.md`, `THREAT_MODEL.md`, `SECURITY.md`, `BENCHMARK.md`, `ROADMAP.md` |
-| Control Plane API & PostgreSQL 16 + Alembic | **Implemented (Phases 1–4)** | FastAPI app (`backend/`), `infra/docker-compose.yml`, migrator vs. restricted `agentshield_app` & `agentshield_readonly` roles |
-| Agent Identity & Admin RBAC | **Implemented (Phases 1 & 3)** | Rotatable/expirable/revocable HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` mismatch defense, salted `scrypt` + HS256 JWT & pluggable Auth0 OIDC RS256 JWKS with 4-role RBAC |
-| Idempotency, Quotas & Session Taint Tracking | **Implemented (Phase 3)** | `Idempotency-Key` deduplication & `409` conflict guard, PostgreSQL sliding-window rate/token quotas (`429`), server-side `ExecutionRun` taint propagation & cross-agent run-hijack blocking |
-| Schema Validation, Canonicalization & Redaction | **Implemented (Phases 1 & 4)** | Strict Pydantic v2 (`extra="forbid"`), RFC 8785 canonicalizer, `sqlglot` read-only SQL AST allowlist, pre-persistence `RedactionPipeline` |
+| Control Plane API & PostgreSQL 16 + Alembic | **Implemented (Phases 1–5)** | FastAPI app (`backend/`), `infra/docker-compose.yml`, migrator vs. restricted `agentshield_app` & `agentshield_readonly` roles, migrations `0001`–`0005` |
+| Agent Identity & Admin RBAC | **Implemented (Phases 1, 3 & 5)** | Rotatable/expirable/revocable HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` mismatch defense, salted `scrypt` + HS256 JWT & pluggable Auth0 OIDC RS256 JWKS with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`) |
+| Idempotency, Quotas & Session Taint Tracking | **Implemented (Phases 3 & 5)** | `Idempotency-Key` deduplication (`200` + `202` approvals) & `409` conflict guard, PostgreSQL sliding-window rate/token quotas (`429`), server-side `ExecutionRun` taint propagation & cross-agent run-hijack blocking |
+| Schema Validation, Canonicalization & Redaction | **Implemented (Phases 1 & 4–5)** | Strict Pydantic v2 (`extra="forbid"`), RFC 8785 canonicalizer, `sqlglot` read-only SQL AST allowlist, pre-persistence & pre-notification `RedactionPipeline` |
 | Append-Only Audit Log & Signed Checkpoints | **Implemented (Phases 1 & 3)** | PostgreSQL `REVOKE UPDATE/DELETE` + immutability triggers on `audit_logs` & `audit_checkpoints`, SHA-256 hash chain, HMAC-SHA256 signed anchors, `/api/v1/audit/verify` |
 | Policy Engine (`OPAPolicyEngine` + Rego v1) | **Implemented (Phases 2 & 4)** | OPA 1.4.2 (`infra/docker-compose.yml`), `policies/agentshield/authz.rego`, immutable `policy_versions`, atomic activate/rollback, `/api/v1/policies/simulate`, `sandbox_runner` role rule, fail-closed outage handling |
 | Hardened Docker Tool Sandbox & Egress Proxy | **Implemented (Phase 4)** | `sandboxes/python-runner/` (UID `65532`, `--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, `--pids-limit`, SIGKILL timeout, unconditional removal), `SafeEgressProxy` (post-DNS IP blocklist, IP pinning + SNI, redirect re-validation), `CredentialBroker`, AST-validated `QuerySyntheticFinanceSQL` |
 | Governed MCP Adapter | **Implemented (Phase 4)** | Official MCP SDK (`mcp==1.30.0`) adapter (`GovernedMCPTool`) with runtime RFC 8785 SHA-256 manifest pinning against rug-pull mutations + admin tool kill-switch (`PATCH /api/v1/tools/{id}/enabled`) |
+| Bound HITL Approval Workflow & Notifications | **Implemented (Phase 5)** | Server-side `approvals` state machine (`202` pause, agent-scoped polling, RFC 8785 `binding_sha256`, TTL expiry `410`, separation of duties `403`, atomic single-use `APPROVED -> EXECUTING` lock `409`, mandatory pre-execution revalidation), `NotificationDispatcher` (mock, Resend authenticated-UI links, SSRF-guarded HMAC-SHA256 webhooks) |
 | Sample Agent Runtime (`MathBot`) | **Implemented (Phase 1)** | OpenAI Agents SDK (`openai-agents==0.30.0`) + zero-cost deterministic `ScriptedModel` + HTTP `GatewayToolClient` |
-| Enterprise Frontend (Next.js 16 / TS / Tailwind) | **Initial 5 Views Implemented (Phase 2)** | Overview, Agents & Keys, Tool Registry, Policies & Simulator, Audit History via allowlisted server-side proxy (`/api/control-plane`); remaining 6 views & SSE in Phase 6 |
-| HITL Approval Workflow | Not Started | Planned Phase 5 |
+| Enterprise Frontend (Next.js 16 / TS / Tailwind) | **6 Views Implemented (Phases 2 & 5)** | Overview, Approval Queue (`/approvals`), Agents & Keys, Tool Registry, Policies & Simulator, Audit History via allowlisted server-side proxy (`/api/control-plane`); remaining 5 views, SSE & Login UX in Phase 6 |
 | OpenTelemetry / Jaeger & Benchmarks | Not Started | Planned Phases 7–8 |

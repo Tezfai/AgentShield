@@ -52,7 +52,7 @@ async def reset_test_database() -> None:
         async with engine.begin() as conn:
             await conn.execute(
                 text(
-                    "TRUNCATE TABLE audit_checkpoints, audit_logs, rate_limit_events, "
+                    "TRUNCATE TABLE approvals, audit_checkpoints, audit_logs, rate_limit_events, "
                     "idempotency_records, policy_versions, execution_runs, "
                     "agent_keys, agents, tools, admin_users RESTART IDENTITY CASCADE"
                 )

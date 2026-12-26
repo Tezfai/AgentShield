@@ -102,6 +102,19 @@ class Settings(BaseSettings):
     sql_statement_timeout_ms: int = Field(default=2000, ge=100, le=15000)
     sql_max_rows: int = Field(default=50, ge=1, le=200)
 
+    # Phase 5: Cryptographically Bound HITL Approvals & Notifications
+    approval_default_ttl_seconds: int = Field(default=900, ge=1, le=86400)
+    approval_ui_base_url: str = "http://localhost:3000/approvals"
+    notification_mode: Literal["mock", "resend", "webhook", "multi"] = "mock"
+    resend_api_key: SecretStr | None = None
+    resend_from_email: str = "approvals@agentshield.local"
+    resend_approver_emails: str = ""
+    webhook_url: str | None = None
+    webhook_allowed_hosts: str = ""
+    webhook_signing_secret: SecretStr = Field(
+        default=SecretStr("dev-only-webhook-secret-replace-with-64-hex-chars-in-env")
+    )
+
     # LLM Provider (mock default for zero-cost reproducible dev/CI)
     llm_provider: Literal["mock", "openai"] = "mock"
     openai_api_key: SecretStr | None = None
@@ -120,6 +133,7 @@ class Settings(BaseSettings):
         "admin_bootstrap_token",
         "jwt_signing_secret",
         "audit_signing_key",
+        "webhook_signing_secret",
     )
     @classmethod
     def validate_non_empty_secret(cls, value: SecretStr) -> SecretStr:
@@ -155,6 +169,22 @@ class Settings(BaseSettings):
             if host.strip()
         )
 
+    @property
+    def webhook_allowed_hosts_list(self) -> tuple[str, ...]:
+        return tuple(
+            host.strip().lower()
+            for host in self.webhook_allowed_hosts.split(",")
+            if host.strip()
+        )
+
+    @property
+    def resend_approver_emails_list(self) -> list[str]:
+        return [
+            email.strip()
+            for email in self.resend_approver_emails.split(",")
+            if email.strip()
+        ]
+
     def registered_runtime_secrets(self) -> set[str]:
         """Return active secret strings for exact-match scrubbing in RedactionPipeline."""
         secrets: set[str] = {
@@ -162,6 +192,7 @@ class Settings(BaseSettings):
             self.admin_bootstrap_token.get_secret_value(),
             self.jwt_signing_secret.get_secret_value(),
             self.audit_signing_key.get_secret_value(),
+            self.webhook_signing_secret.get_secret_value(),
             self.database_url.get_secret_value(),
             self.readonly_database_url.get_secret_value(),
         }
@@ -169,6 +200,10 @@ class Settings(BaseSettings):
             key = self.openai_api_key.get_secret_value().strip()
             if key and not key.startswith("sk-proj-REPLACE"):
                 secrets.add(key)
+        if self.resend_api_key is not None:
+            rkey = self.resend_api_key.get_secret_value().strip()
+            if rkey and not rkey.startswith("re_REPLACE"):
+                secrets.add(rkey)
         return {s for s in secrets if len(s) >= 8}
 
 

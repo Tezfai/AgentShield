@@ -186,7 +186,28 @@ export default function OverviewPage() {
             </div>
           </section>
 
-          <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <section className="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <Link
+              href="/approvals"
+              className="bg-white border border-slate-200 rounded-lg p-4 hover:border-slate-300 transition-colors"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-slate-900">Human Approval Queue</div>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-mono font-semibold tabular-nums ${
+                    summary.pending_approvals_count > 0
+                      ? "bg-amber-100 text-amber-900"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {summary.pending_approvals_count} pending
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 mt-1">
+                Review cryptographically bound high-risk actions, inspect canonical arguments, and
+                submit audited approvals or rejections.
+              </p>
+            </Link>
             <Link
               href="/agents"
               className="bg-white border border-slate-200 rounded-lg p-4 hover:border-slate-300 transition-colors"

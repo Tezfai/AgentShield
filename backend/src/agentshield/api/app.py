@@ -25,6 +25,7 @@ from agentshield.api.schemas import (
     AdminUserResponse,
     AgentKeySummary,
     AgentResponse,
+    ApprovalResponse,
     AuditCheckpointResponse,
     AuditLogResponse,
     AuditVerifyResponse,
@@ -33,7 +34,9 @@ from agentshield.api.schemas import (
     CreateAgentResponse,
     CreatePolicyDraftRequest,
     DashboardSummaryResponse,
+    DecideApprovalRequest,
     ErrorResponse,
+    GatewayApprovalStatusResponse,
     HealthResponse,
     PolicySimulateRequest,
     PolicySimulateResponse,
@@ -44,6 +47,7 @@ from agentshield.api.schemas import (
     UpdateAgentStatusRequest,
     UpdateToolEnabledRequest,
 )
+from agentshield.approvals.service import ApprovalError, ApprovalService
 from agentshield.audit.service import AuditService
 from agentshield.auth.admin_auth import (
     AdminForbiddenError,
@@ -55,10 +59,23 @@ from agentshield.auth.admin_auth import (
     issue_local_admin_jwt,
     verify_password,
 )
-from agentshield.auth.agent_auth import AdminAuthError, generate_agent_key
+from agentshield.auth.agent_auth import (
+    AdminAuthError,
+    AgentAuthError,
+    generate_agent_key,
+    verify_agent_credentials,
+)
 from agentshield.config.settings import Settings, get_settings
 from agentshield.credentials.broker import CredentialBroker, build_default_credential_broker
-from agentshield.db.models import AdminUser, Agent, AgentKey, AuditLog, PolicyVersion, Tool
+from agentshield.db.models import (
+    AdminUser,
+    Agent,
+    AgentKey,
+    Approval,
+    AuditLog,
+    PolicyVersion,
+    Tool,
+)
 from agentshield.db.session import DatabaseManager
 from agentshield.gateway.canonicalizer import (
     CanonicalizationError,
@@ -71,6 +88,7 @@ from agentshield.gateway.service import (
     GatewayInvokeResponse,
     GatewayService,
 )
+from agentshield.notifications.dispatcher import NotificationDispatcher
 from agentshield.policy.interface import (
     AgentPolicySubject,
     PolicyEngine,
@@ -93,6 +111,7 @@ from agentshield.tools.registry import ToolRegistry
 
 ALL_ROLES: tuple[AdminRole, ...] = ("viewer", "operator", "approver", "security_admin")
 OPERATOR_ROLES: tuple[AdminRole, ...] = ("operator", "security_admin")
+APPROVER_ROLES: tuple[AdminRole, ...] = ("approver", "security_admin")
 SECURITY_ADMIN_ROLES: tuple[AdminRole, ...] = ("security_admin",)
 
 
@@ -129,6 +148,12 @@ def require_operator(
     return ensure_role(principal, OPERATOR_ROLES)
 
 
+def require_approver(
+    principal: Annotated[AdminPrincipal, Depends(get_admin_principal)],
+) -> AdminPrincipal:
+    return ensure_role(principal, APPROVER_ROLES)
+
+
 def require_security_admin(
     principal: Annotated[AdminPrincipal, Depends(get_admin_principal)],
 ) -> AdminPrincipal:
@@ -138,6 +163,7 @@ def require_security_admin(
 SessionDep = Annotated[AsyncSession, Depends(get_db_session)]
 ViewerDep = Annotated[AdminPrincipal, Depends(require_viewer)]
 OperatorDep = Annotated[AdminPrincipal, Depends(require_operator)]
+ApproverDep = Annotated[AdminPrincipal, Depends(require_approver)]
 SecurityAdminDep = Annotated[AdminPrincipal, Depends(require_security_admin)]
 
 
@@ -185,6 +211,43 @@ def _to_policy_response(policy: PolicyVersion) -> PolicyVersionResponse:
     )
 
 
+def _to_approval_response(approval: Approval) -> ApprovalResponse:
+    return ApprovalResponse(
+        id=approval.id,
+        trace_id=approval.trace_id,
+        request_id=approval.request_id,
+        run_id=approval.run_id,
+        agent_id=approval.agent_id,
+        agent_name=approval.agent_name,
+        tool_id=approval.tool_id,
+        tool_name=approval.tool_name,
+        tool_version=approval.tool_version,
+        tool_manifest_sha256=approval.tool_manifest_sha256,
+        acting_user_id=approval.acting_user_id,
+        canonical_args_redacted=dict(approval.canonical_args_redacted),
+        canonical_args_sha256=approval.canonical_args_sha256,
+        policy_version_id=approval.policy_version_id,
+        matched_rule_ids=list(approval.matched_rule_ids),
+        rationale=approval.rationale,
+        binding_sha256=approval.binding_sha256,
+        status=approval.status,
+        expires_at=approval.expires_at,
+        decided_by=approval.decided_by,
+        decided_by_email=approval.decided_by_email,
+        decision_note=approval.decision_note,
+        decided_at=approval.decided_at,
+        consumed_at=approval.consumed_at,
+        execution_result_redacted=(
+            dict(approval.execution_result_redacted)
+            if approval.execution_result_redacted is not None
+            else None
+        ),
+        execution_error=approval.execution_error,
+        created_at=approval.created_at,
+        updated_at=approval.updated_at,
+    )
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -193,6 +256,7 @@ def create_app(
     sandbox_executor: DockerSandboxExecutor | None = None,
     egress_proxy: SafeEgressProxy | None = None,
     credential_broker: CredentialBroker | None = None,
+    notifier: NotificationDispatcher | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI AgentShield Control Plane instance."""
     resolved_settings = settings or get_settings()
@@ -202,6 +266,7 @@ def create_app(
     )
     resolved_sandbox = sandbox_executor or DockerSandboxExecutor(resolved_settings)
     resolved_egress = egress_proxy or SafeEgressProxy(resolved_settings)
+    resolved_notifier = notifier or NotificationDispatcher(resolved_settings, redactor=redactor)
     resolved_registry = tool_registry or create_default_tool_registry(
         settings=resolved_settings,
         sandbox_executor=resolved_sandbox,
@@ -216,12 +281,21 @@ def create_app(
         policy_engine=resolved_policy,
         audit_service=audit_service,
     )
+    approval_service = ApprovalService(
+        settings=resolved_settings,
+        tool_registry=resolved_registry,
+        policy_engine=resolved_policy,
+        audit_service=audit_service,
+        redactor=redactor,
+        notifier=resolved_notifier,
+    )
     gateway_service = GatewayService(
         settings=resolved_settings,
         tool_registry=resolved_registry,
         policy_engine=resolved_policy,
         audit_service=audit_service,
         redactor=redactor,
+        approval_service=approval_service,
     )
 
     @asynccontextmanager
@@ -253,6 +327,8 @@ def create_app(
     application.state.policy_engine = resolved_policy
     application.state.policy_service = policy_service
     application.state.audit_service = audit_service
+    application.state.approval_service = approval_service
+    application.state.notifier = resolved_notifier
     application.state.gateway_service = gateway_service
     application.state.sandbox_executor = resolved_sandbox
     application.state.egress_proxy = resolved_egress
@@ -287,6 +363,32 @@ def create_app(
             status_code=exc.status_code,
             content=body.model_dump(mode="json"),
             headers=exc.headers,
+        )
+
+    @application.exception_handler(ApprovalError)
+    async def handle_approval_error(_request: Request, exc: ApprovalError) -> JSONResponse:
+        body = ErrorResponse(
+            error_code=exc.error_code,
+            message=exc.message,
+            decision="DENY",
+            matched_rule_ids=exc.matched_rule_ids,
+        )
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=body.model_dump(mode="json"),
+        )
+
+    @application.exception_handler(AgentAuthError)
+    async def handle_agent_auth_error(_request: Request, exc: AgentAuthError) -> JSONResponse:
+        body = ErrorResponse(
+            error_code=exc.reason_code,
+            message=exc.detail,
+            decision="DENY",
+            matched_rule_ids=[exc.reason_code],
+        )
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content=body.model_dump(mode="json"),
         )
 
     @application.exception_handler(AdminAuthError)
@@ -536,6 +638,9 @@ def create_app(
                                 "SQL_VALIDATION_DENIED",
                                 "MCP_MANIFEST_MISMATCH",
                                 "CREDENTIAL_SCOPE_DENIED",
+                                "APPROVAL_REJECTED",
+                                "APPROVAL_REVALIDATION_FAILED",
+                                "APPROVAL_SELF_APPROVAL_DENIED",
                             ]
                         )
                     )
@@ -546,6 +651,14 @@ def create_app(
             (
                 await session.execute(
                     select(func.count(AuditLog.id)).where(AuditLog.event_type == "AUTH_DENIED")
+                )
+            ).scalar_one()
+        )
+        await approval_service.expire_overdue_pending(session)
+        pending_approvals_count = int(
+            (
+                await session.execute(
+                    select(func.count(Approval.id)).where(Approval.status == "PENDING")
                 )
             ).scalar_one()
         )
@@ -571,6 +684,7 @@ def create_app(
             audit_denied_count=audit_denied,
             audit_auth_denied_count=audit_auth_denied,
             audit_chain_valid=chain_check.valid,
+            pending_approvals_count=pending_approvals_count,
         )
 
     @application.post(
@@ -595,9 +709,51 @@ def create_app(
             trace_id=x_trace_id,
             idempotency_key=idempotency_key,
         )
+        if result.status == "PENDING":
+            response.status_code = status.HTTP_202_ACCEPTED
         if result.idempotency_replayed:
             response.headers["X-Idempotency-Replayed"] = "true"
         return result
+
+    @application.get(
+        "/api/v1/gateway/approvals/{approval_id}",
+        response_model=GatewayApprovalStatusResponse,
+        tags=["gateway"],
+    )
+    async def gateway_poll_approval(
+        approval_id: uuid.UUID,
+        session: SessionDep,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+        x_agent_id: Annotated[str | None, Header(alias="X-Agent-ID")] = None,
+    ) -> GatewayApprovalStatusResponse:
+        auth_agent = await verify_agent_credentials(
+            session,
+            authorization_header=authorization,
+            claimed_agent_id=x_agent_id,
+            settings=resolved_settings,
+        )
+        approval = await approval_service.get_approval(
+            session,
+            approval_id=approval_id,
+            owning_agent_id=auth_agent.agent.id,
+        )
+        return GatewayApprovalStatusResponse(
+            id=approval.id,
+            trace_id=approval.trace_id,
+            run_id=approval.run_id,
+            tool_name=approval.tool_name,
+            tool_version=approval.tool_version,
+            status=approval.status,
+            binding_sha256=approval.binding_sha256,
+            expires_at=approval.expires_at,
+            decided_at=approval.decided_at,
+            execution_result_redacted=(
+                dict(approval.execution_result_redacted)
+                if approval.execution_result_redacted is not None
+                else None
+            ),
+            execution_error=approval.execution_error,
+        )
 
     # --------------------------------------------------------------------------
     # Agent Identity & Key Lifecycle Routes
@@ -1170,6 +1326,63 @@ def create_app(
             )
             for cp in cps
         ]
+
+    # --------------------------------------------------------------------------
+    # Human-in-the-Loop (HITL) Approval Queue Routes
+    # --------------------------------------------------------------------------
+
+    @application.get(
+        "/api/v1/approvals",
+        response_model=list[ApprovalResponse],
+        tags=["approvals"],
+    )
+    async def list_approvals(
+        session: SessionDep,
+        _principal: ViewerDep,
+        status_filter: Annotated[str | None, Query(alias="status", max_length=24)] = None,
+        agent_id: Annotated[uuid.UUID | None, Query()] = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 100,
+    ) -> list[ApprovalResponse]:
+        rows = await approval_service.list_approvals(
+            session,
+            status_filter=status_filter,
+            agent_id=agent_id,
+            limit=limit,
+        )
+        return [_to_approval_response(row) for row in rows]
+
+    @application.get(
+        "/api/v1/approvals/{approval_id}",
+        response_model=ApprovalResponse,
+        tags=["approvals"],
+    )
+    async def get_approval_detail(
+        approval_id: uuid.UUID,
+        session: SessionDep,
+        _principal: ViewerDep,
+    ) -> ApprovalResponse:
+        row = await approval_service.get_approval(session, approval_id=approval_id)
+        return _to_approval_response(row)
+
+    @application.post(
+        "/api/v1/approvals/{approval_id}/decide",
+        response_model=ApprovalResponse,
+        tags=["approvals"],
+    )
+    async def decide_approval(
+        approval_id: uuid.UUID,
+        payload: DecideApprovalRequest,
+        session: SessionDep,
+        principal: ApproverDep,
+    ) -> ApprovalResponse:
+        updated = await approval_service.decide_approval(
+            session,
+            approval_id=approval_id,
+            decision=payload.decision,
+            note=payload.note,
+            principal=principal,
+        )
+        return _to_approval_response(updated)
 
     return application
 

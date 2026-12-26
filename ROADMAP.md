@@ -12,8 +12,8 @@ This roadmap tracks implementation milestones, dependencies, verification gates,
 | **Phase 2** | Deterministic Policy Engine (OPA/Rego), Versioning & Initial UI | **Completed** | Phase 1 + OPA 1.4.2 |
 | **Phase 3** | Auth Hardening, Quotas, Idempotency & Session Taint Tracking | **Completed** | Phase 2 |
 | **Phase 4** | Hardened Docker Sandbox Isolation, Egress Proxy & MCP Adapter | **Completed** | Phase 3 |
-| **Phase 5** | Cryptographically Bound HITL Approval Workflow & Notifications | **Next** | Phase 4 |
-| **Phase 6** | Full Enterprise Frontend Console (11 Views) & Admin OIDC/Auth0 | Planned | Phase 5 |
+| **Phase 5** | Cryptographically Bound HITL Approval Workflow & Notifications | **Completed** | Phase 4 |
+| **Phase 6** | Full Enterprise Frontend Console (11 Views) & Admin OIDC/Auth0 | **Next** | Phase 5 |
 | **Phase 7** | OpenTelemetry/Jaeger, Security Hardening & OWASP/CI Gates | Planned | Phase 6 |
 | **Phase 8** | Reproducible Benchmarks (Synthetic Suite + AgentDojo) & Tuning | Planned | Phase 7 |
 
@@ -47,7 +47,7 @@ This roadmap tracks implementation milestones, dependencies, verification gates,
 - **Scope:** Hardened ephemeral Docker tool runner (`--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, `--pids-limit`, non-root UID, CPU/RAM/timeout caps); Control-plane `CredentialBroker`; allowlisted Egress Proxy enforcing post-DNS IP + redirect SSRF blocks; governed MCP client adapter (Official MCP SDK) with SHA-256 manifest pinning; parameterized/AST-validated read-only SQL tool.
 - **Acceptance Criteria:** Hung/abusive sandbox containers killed at timeout; SSRF test suite (loopback, RFC1918, `169.254.169.254`, redirects) blocked 100%; mutated MCP tool manifest fails closed.
 
-### Phase 5: Cryptographically Bound HITL Approval Workflow & Notifications
+### Phase 5: Cryptographically Bound HITL Approval Workflow & Notifications — **Completed**
 
 - **Scope:** Server-side `approvals` state machine (`PENDING -> APPROVED -> EXECUTING -> EXECUTED / FAILED / REJECTED / EXPIRED`), cryptographic `binding_sha256`, TTL expiry, atomic single-use execution, mandatory pre-execution revalidation of agent status & active policy, RBAC separation of duties, `NotificationDispatcher` (mock, Resend email linking strictly to authenticated UI, HMAC-signed SSRF-guarded webhooks), and Approval Queue UI.
 - **Acceptance Criteria:** Destructive calls pause with `202 PENDING`, execute once only upon authenticated approval + revalidation, and reject replay (`409`), expiry (`410`), and post-revocation execution.
