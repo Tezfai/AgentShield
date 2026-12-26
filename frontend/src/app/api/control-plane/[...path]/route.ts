@@ -9,6 +9,7 @@ const ADMIN_BOOTSTRAP_TOKEN =
 
 const ALLOWED_ROOT_SEGMENTS = new Set([
   "health",
+  "auth",
   "dashboard",
   "agents",
   "tools",
@@ -94,6 +95,13 @@ export async function GET(
 }
 
 export async function POST(
+  request: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+): Promise<NextResponse> {
+  return forwardRequest(request, context);
+}
+
+export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ path: string[] }> },
 ): Promise<NextResponse> {

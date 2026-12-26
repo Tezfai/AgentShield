@@ -1,6 +1,29 @@
 """Database base, models, and async session management."""
 
 from agentshield.db.base import Base
-from agentshield.db.models import Agent, AgentKey, AuditLog, ExecutionRun, PolicyVersion, Tool
+from agentshield.db.models import (
+    AdminUser,
+    Agent,
+    AgentKey,
+    AuditCheckpoint,
+    AuditLog,
+    ExecutionRun,
+    IdempotencyRecord,
+    PolicyVersion,
+    RateLimitEvent,
+    Tool,
+)
 
-__all__ = ["Agent", "AgentKey", "AuditLog", "Base", "ExecutionRun", "PolicyVersion", "Tool"]
+__all__ = [
+    "AdminUser",
+    "Agent",
+    "AgentKey",
+    "AuditCheckpoint",
+    "AuditLog",
+    "Base",
+    "ExecutionRun",
+    "IdempotencyRecord",
+    "PolicyVersion",
+    "RateLimitEvent",
+    "Tool",
+]

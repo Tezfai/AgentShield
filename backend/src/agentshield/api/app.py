@@ -1,4 +1,4 @@
-"""FastAPI Control Plane application factory and Phase 1-2 HTTP routes."""
+"""FastAPI Control Plane application factory and Phase 1-3 HTTP routes."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ import json
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import desc, func, select, text
@@ -19,10 +19,16 @@ from sqlalchemy.orm import selectinload
 
 from agentshield import __version__
 from agentshield.api.schemas import (
+    AdminLoginRequest,
+    AdminPrincipalResponse,
+    AdminTokenResponse,
+    AdminUserResponse,
     AgentKeySummary,
     AgentResponse,
+    AuditCheckpointResponse,
     AuditLogResponse,
     AuditVerifyResponse,
+    CreateAdminUserRequest,
     CreateAgentRequest,
     CreateAgentResponse,
     CreatePolicyDraftRequest,
@@ -32,16 +38,25 @@ from agentshield.api.schemas import (
     PolicySimulateRequest,
     PolicySimulateResponse,
     PolicyVersionResponse,
+    RotateAgentKeyRequest,
+    RotateAgentKeyResponse,
     ToolResponse,
+    UpdateAgentStatusRequest,
 )
 from agentshield.audit.service import AuditService
-from agentshield.auth.agent_auth import (
-    AdminAuthError,
-    generate_agent_key,
-    verify_admin_bootstrap_token,
+from agentshield.auth.admin_auth import (
+    AdminForbiddenError,
+    AdminPrincipal,
+    AdminRole,
+    authenticate_admin_request,
+    ensure_role,
+    hash_password,
+    issue_local_admin_jwt,
+    verify_password,
 )
+from agentshield.auth.agent_auth import AdminAuthError, generate_agent_key
 from agentshield.config.settings import Settings, get_settings
-from agentshield.db.models import Agent, AgentKey, AuditLog, PolicyVersion, Tool
+from agentshield.db.models import AdminUser, Agent, AgentKey, AuditLog, PolicyVersion, Tool
 from agentshield.db.session import DatabaseManager
 from agentshield.gateway.canonicalizer import (
     CanonicalizationError,
@@ -72,6 +87,10 @@ from agentshield.redaction.redactor import RedactionPipeline
 from agentshield.tools.builtin import create_default_tool_registry
 from agentshield.tools.registry import ToolRegistry
 
+ALL_ROLES: tuple[AdminRole, ...] = ("viewer", "operator", "approver", "security_admin")
+OPERATOR_ROLES: tuple[AdminRole, ...] = ("operator", "security_admin")
+SECURITY_ADMIN_ROLES: tuple[AdminRole, ...] = ("security_admin",)
+
 
 async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
     """Yield an async database session from the app-scoped DatabaseManager."""
@@ -80,17 +99,42 @@ async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
         yield sess
 
 
-def require_admin(
+def get_admin_principal(
     request: Request,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     x_admin_token: Annotated[str | None, Header(alias="X-Admin-Token")] = None,
-) -> str:
-    """Verify Phase 1-2 bootstrap admin token from request headers."""
+) -> AdminPrincipal:
+    """Authenticate an Admin Control Plane request via JWT/OIDC or gated dev bootstrap token."""
     settings: Settings = request.app.state.settings
-    return verify_admin_bootstrap_token(x_admin_token, settings)
+    return authenticate_admin_request(
+        authorization_header=authorization,
+        x_admin_token=x_admin_token,
+        settings=settings,
+    )
+
+
+def require_viewer(
+    principal: Annotated[AdminPrincipal, Depends(get_admin_principal)],
+) -> AdminPrincipal:
+    return ensure_role(principal, ALL_ROLES)
+
+
+def require_operator(
+    principal: Annotated[AdminPrincipal, Depends(get_admin_principal)],
+) -> AdminPrincipal:
+    return ensure_role(principal, OPERATOR_ROLES)
+
+
+def require_security_admin(
+    principal: Annotated[AdminPrincipal, Depends(get_admin_principal)],
+) -> AdminPrincipal:
+    return ensure_role(principal, SECURITY_ADMIN_ROLES)
 
 
 SessionDep = Annotated[AsyncSession, Depends(get_db_session)]
-AdminDep = Annotated[str, Depends(require_admin)]
+ViewerDep = Annotated[AdminPrincipal, Depends(require_viewer)]
+OperatorDep = Annotated[AdminPrincipal, Depends(require_operator)]
+SecurityAdminDep = Annotated[AdminPrincipal, Depends(require_security_admin)]
 
 
 def _to_agent_response(agent: Agent) -> AgentResponse:
@@ -101,6 +145,8 @@ def _to_agent_response(agent: Agent) -> AgentResponse:
         roles=list(agent.roles),
         allowed_tools=list(agent.allowed_tools),
         status=agent.status,
+        rate_limits=dict(agent.rate_limits),
+        token_budget=dict(agent.token_budget),
         created_at=agent.created_at,
         updated_at=agent.updated_at,
         keys=[
@@ -168,7 +214,6 @@ def create_app(
             try:
                 await policy_service.ensure_seeded_and_synced(init_session)
             except OPAEngineError:
-                # Boot cleanly even if OPA is currently down; gateway will fail closed on invoke
                 await init_session.rollback()
         try:
             yield
@@ -200,6 +245,7 @@ def create_app(
         allow_headers=[
             "Authorization",
             "Content-Type",
+            "Idempotency-Key",
             "X-Agent-ID",
             "X-Admin-Token",
             "X-Trace-ID",
@@ -216,13 +262,27 @@ def create_app(
             matched_rule_ids=exc.matched_rule_ids,
             policy_version=exc.policy_version,
         )
-        return JSONResponse(status_code=exc.status_code, content=body.model_dump(mode="json"))
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=body.model_dump(mode="json"),
+            headers=exc.headers,
+        )
 
     @application.exception_handler(AdminAuthError)
     async def handle_admin_auth_error(_request: Request, exc: AdminAuthError) -> JSONResponse:
         body = ErrorResponse(error_code="ADMIN_UNAUTHORIZED", message=exc.detail)
         return JSONResponse(
             status_code=status.HTTP_401_UNAUTHORIZED,
+            content=body.model_dump(mode="json"),
+        )
+
+    @application.exception_handler(AdminForbiddenError)
+    async def handle_admin_forbidden_error(
+        _request: Request, exc: AdminForbiddenError
+    ) -> JSONResponse:
+        body = ErrorResponse(error_code="ADMIN_FORBIDDEN", message=str(exc))
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
             content=body.model_dump(mode="json"),
         )
 
@@ -294,6 +354,120 @@ def create_app(
             )
         return payload
 
+    # --------------------------------------------------------------------------
+    # Admin Authentication & RBAC Management Routes
+    # --------------------------------------------------------------------------
+
+    @application.post(
+        "/api/v1/auth/users",
+        response_model=AdminUserResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["auth"],
+    )
+    async def create_admin_user(
+        payload: CreateAdminUserRequest,
+        session: SessionDep,
+        principal: SecurityAdminDep,
+    ) -> AdminUserResponse:
+        email_norm = payload.email.strip().lower()
+        user = AdminUser(
+            email=email_norm,
+            password_hash=hash_password(payload.password),
+            role=payload.role,
+            status="active",
+        )
+        session.add(user)
+        try:
+            await session.flush()
+            await audit_service.append_event(
+                session,
+                trace_id=uuid.uuid4().hex,
+                event_type="ADMIN_USER_CREATED",
+                decision="ALLOW",
+                outcome="SUCCESS",
+                actor_id=principal.actor_id,
+                matched_rule_ids=["RBAC_SECURITY_ADMIN"],
+                payload={"created_email": email_norm, "role": payload.role},
+            )
+            await session.commit()
+        except IntegrityError as exc:
+            await session.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Admin user {email_norm!r} already exists",
+            ) from exc
+
+        return AdminUserResponse(
+            id=user.id,
+            email=user.email,
+            role=user.role,
+            status=user.status,
+            created_at=user.created_at,
+        )
+
+    @application.post("/api/v1/auth/login", response_model=AdminTokenResponse, tags=["auth"])
+    async def admin_login(
+        payload: AdminLoginRequest,
+        session: SessionDep,
+    ) -> AdminTokenResponse:
+        if resolved_settings.admin_auth_mode != "local":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Local login is disabled when ADMIN_AUTH_MODE is not 'local'",
+            )
+        email_norm = payload.email.strip().lower()
+        res = await session.execute(select(AdminUser).where(AdminUser.email == email_norm))
+        user = res.scalar_one_or_none()
+        if (
+            user is None
+            or user.status != "active"
+            or not verify_password(payload.password, user.password_hash)
+        ):
+            await audit_service.append_event(
+                session,
+                trace_id=uuid.uuid4().hex,
+                event_type="ADMIN_LOGIN_FAILED",
+                decision="DENY",
+                outcome="UNAUTHORIZED",
+                actor_id=f"admin:{email_norm}",
+                matched_rule_ids=["ADMIN_INVALID_CREDENTIALS"],
+                payload={"email": email_norm},
+            )
+            await session.commit()
+            raise AdminAuthError("Invalid email or password")
+
+        token, ttl_seconds = issue_local_admin_jwt(user, resolved_settings)
+        await audit_service.append_event(
+            session,
+            trace_id=uuid.uuid4().hex,
+            event_type="ADMIN_LOGIN_SUCCESS",
+            decision="ALLOW",
+            outcome="SUCCESS",
+            actor_id=f"admin:{user.email}",
+            matched_rule_ids=["ADMIN_LOCAL_JWT_ISSUED"],
+            payload={"email": user.email, "role": user.role},
+        )
+        await session.commit()
+        return AdminTokenResponse(
+            access_token=token,
+            expires_in=ttl_seconds,
+            role=user.role,
+            email=user.email,
+        )
+
+    @application.get("/api/v1/auth/me", response_model=AdminPrincipalResponse, tags=["auth"])
+    async def admin_me(principal: ViewerDep) -> AdminPrincipalResponse:
+        return AdminPrincipalResponse(
+            actor_id=principal.actor_id,
+            email=principal.email,
+            role=principal.role,
+            auth_method=principal.auth_method,
+        )
+
+    # --------------------------------------------------------------------------
+    # Dashboard & Gateway Mediation Routes
+    # --------------------------------------------------------------------------
+
     @application.get(
         "/api/v1/dashboard/summary",
         response_model=DashboardSummaryResponse,
@@ -301,7 +475,7 @@ def create_app(
     )
     async def dashboard_summary(
         session: SessionDep,
-        _actor_id: AdminDep,
+        _principal: ViewerDep,
     ) -> DashboardSummaryResponse:
         agents_total = int((await session.execute(select(func.count(Agent.id)))).scalar_one())
         agents_active = int(
@@ -331,7 +505,13 @@ def create_app(
                 await session.execute(
                     select(func.count(AuditLog.id)).where(
                         AuditLog.event_type.in_(
-                            ["POLICY_DENIED", "TOOL_DENIED", "VALIDATION_DENIED"]
+                            [
+                                "POLICY_DENIED",
+                                "TOOL_DENIED",
+                                "VALIDATION_DENIED",
+                                "QUOTA_EXCEEDED",
+                                "RUN_HIJACK_DENIED",
+                            ]
                         )
                     )
                 )
@@ -344,7 +524,9 @@ def create_app(
                 )
             ).scalar_one()
         )
-        chain_check = await audit_service.verify_chain(session)
+        chain_check = await audit_service.verify_chain(
+            session, signing_key=resolved_settings.audit_signing_key.get_secret_value()
+        )
         opa_state = await _opa_status_string()
 
         return DashboardSummaryResponse(
@@ -373,18 +555,28 @@ def create_app(
     )
     async def gateway_invoke(
         payload: GatewayInvokeRequest,
+        response: Response,
         session: SessionDep,
         authorization: Annotated[str | None, Header(alias="Authorization")] = None,
         x_agent_id: Annotated[str | None, Header(alias="X-Agent-ID")] = None,
         x_trace_id: Annotated[str | None, Header(alias="X-Trace-ID")] = None,
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
     ) -> GatewayInvokeResponse:
-        return await gateway_service.invoke(
+        result = await gateway_service.invoke(
             session,
             request=payload,
             authorization_header=authorization,
             claimed_agent_id=x_agent_id,
             trace_id=x_trace_id,
+            idempotency_key=idempotency_key,
         )
+        if result.idempotency_replayed:
+            response.headers["X-Idempotency-Replayed"] = "true"
+        return result
+
+    # --------------------------------------------------------------------------
+    # Agent Identity & Key Lifecycle Routes
+    # --------------------------------------------------------------------------
 
     @application.post(
         "/api/v1/agents",
@@ -395,12 +587,17 @@ def create_app(
     async def create_agent(
         payload: CreateAgentRequest,
         session: SessionDep,
-        actor_id: AdminDep,
+        principal: OperatorDep,
     ) -> CreateAgentResponse:
         env_tag = "test" if resolved_settings.app_env == "test" else "live"
         generated = generate_agent_key(
             pepper=resolved_settings.agent_key_pepper.get_secret_value(),
             env_tag=env_tag,
+        )
+        expires_at = (
+            datetime.now(UTC) + timedelta(hours=payload.key_expires_in_hours)
+            if payload.key_expires_in_hours is not None
+            else None
         )
 
         agent = Agent(
@@ -408,6 +605,8 @@ def create_app(
             description=payload.description,
             roles=list(payload.roles),
             allowed_tools=list(payload.allowed_tools),
+            rate_limits=dict(payload.rate_limits),
+            token_budget=dict(payload.token_budget),
             status="active",
         )
         key_record = AgentKey(
@@ -415,6 +614,7 @@ def create_app(
             key_prefix=generated.key_prefix,
             key_hmac=generated.key_hmac,
             label=payload.key_label,
+            expires_at=expires_at,
         )
         session.add(agent)
         session.add(key_record)
@@ -428,7 +628,7 @@ def create_app(
                 decision="ALLOW",
                 outcome="SUCCESS",
                 agent_id=agent.id,
-                actor_id=actor_id,
+                actor_id=principal.actor_id,
                 matched_rule_ids=["ADMIN_AGENT_PROVISIONING"],
                 payload={
                     "agent_name": agent.name,
@@ -457,11 +657,120 @@ def create_app(
         )
 
     @application.get("/api/v1/agents", response_model=list[AgentResponse], tags=["agents"])
-    async def list_agents(session: SessionDep, _actor_id: AdminDep) -> list[AgentResponse]:
+    async def list_agents(session: SessionDep, _principal: ViewerDep) -> list[AgentResponse]:
         result = await session.execute(
             select(Agent).options(selectinload(Agent.keys)).order_by(Agent.created_at.desc())
         )
         return [_to_agent_response(agent) for agent in result.scalars().all()]
+
+    @application.post(
+        "/api/v1/agents/{agent_id}/keys/rotate",
+        response_model=RotateAgentKeyResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["agents"],
+    )
+    async def rotate_agent_key(
+        agent_id: uuid.UUID,
+        payload: RotateAgentKeyRequest,
+        session: SessionDep,
+        principal: OperatorDep,
+    ) -> RotateAgentKeyResponse:
+        res = await session.execute(
+            select(Agent).options(selectinload(Agent.keys)).where(Agent.id == agent_id)
+        )
+        agent = res.scalar_one_or_none()
+        if agent is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+        now = datetime.now(UTC)
+        revoked_count = 0
+        if payload.revoke_existing:
+            for existing_key in agent.keys:
+                if existing_key.revoked_at is None:
+                    existing_key.revoked_at = now
+                    revoked_count += 1
+
+        env_tag = "test" if resolved_settings.app_env == "test" else "live"
+        generated = generate_agent_key(
+            pepper=resolved_settings.agent_key_pepper.get_secret_value(),
+            env_tag=env_tag,
+        )
+        expires_at = (
+            now + timedelta(hours=payload.expires_in_hours)
+            if payload.expires_in_hours is not None
+            else None
+        )
+        new_key = AgentKey(
+            agent_id=agent.id,
+            key_prefix=generated.key_prefix,
+            key_hmac=generated.key_hmac,
+            label=payload.label,
+            expires_at=expires_at,
+        )
+        session.add(new_key)
+        await session.flush()
+
+        await audit_service.append_event(
+            session,
+            trace_id=uuid.uuid4().hex,
+            event_type="AGENT_KEY_ROTATED",
+            decision="ALLOW",
+            outcome="SUCCESS",
+            agent_id=agent.id,
+            actor_id=principal.actor_id,
+            matched_rule_ids=["ADMIN_KEY_ROTATION"],
+            payload={
+                "new_key_id": str(new_key.id),
+                "new_key_prefix": new_key.key_prefix,
+                "revoked_previous_count": revoked_count,
+            },
+        )
+        await session.commit()
+
+        return RotateAgentKeyResponse(
+            agent_id=agent.id,
+            key_id=new_key.id,
+            key_prefix=new_key.key_prefix,
+            label=new_key.label,
+            expires_at=new_key.expires_at,
+            revoked_previous_count=revoked_count,
+            api_key=generated.raw_key,
+        )
+
+    @application.patch(
+        "/api/v1/agents/{agent_id}/status",
+        response_model=AgentResponse,
+        tags=["agents"],
+    )
+    async def update_agent_status(
+        agent_id: uuid.UUID,
+        payload: UpdateAgentStatusRequest,
+        session: SessionDep,
+        principal: SecurityAdminDep,
+    ) -> AgentResponse:
+        res = await session.execute(
+            select(Agent).options(selectinload(Agent.keys)).where(Agent.id == agent_id)
+        )
+        agent = res.scalar_one_or_none()
+        if agent is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+        previous = agent.status
+        agent.status = payload.status
+        await session.flush()
+        await audit_service.append_event(
+            session,
+            trace_id=uuid.uuid4().hex,
+            event_type="AGENT_STATUS_UPDATED",
+            decision="ALLOW",
+            outcome="SUCCESS",
+            agent_id=agent.id,
+            actor_id=principal.actor_id,
+            matched_rule_ids=["RBAC_SECURITY_ADMIN"],
+            payload={"previous_status": previous, "new_status": payload.status},
+        )
+        await session.commit()
+        return _to_agent_response(agent)
 
     @application.post(
         "/api/v1/agents/{agent_id}/keys/{key_id}/revoke",
@@ -472,7 +781,7 @@ def create_app(
         agent_id: uuid.UUID,
         key_id: uuid.UUID,
         session: SessionDep,
-        actor_id: AdminDep,
+        principal: OperatorDep,
     ) -> AgentKeySummary:
         result = await session.execute(
             select(AgentKey).where(AgentKey.id == key_id, AgentKey.agent_id == agent_id)
@@ -490,7 +799,7 @@ def create_app(
                 decision="ALLOW",
                 outcome="SUCCESS",
                 agent_id=agent_id,
-                actor_id=actor_id,
+                actor_id=principal.actor_id,
                 matched_rule_ids=["ADMIN_KEY_REVOCATION"],
                 payload={"key_id": str(key_id), "key_prefix": key_record.key_prefix},
             )
@@ -506,8 +815,12 @@ def create_app(
             created_at=key_record.created_at,
         )
 
+    # --------------------------------------------------------------------------
+    # Tool Registry & Policy Lifecycle Routes
+    # --------------------------------------------------------------------------
+
     @application.get("/api/v1/tools", response_model=list[ToolResponse], tags=["tools"])
-    async def list_tools(session: SessionDep, _actor_id: AdminDep) -> list[ToolResponse]:
+    async def list_tools(session: SessionDep, _principal: ViewerDep) -> list[ToolResponse]:
         result = await session.execute(select(Tool).order_by(Tool.name.asc()))
         return [
             ToolResponse(
@@ -534,7 +847,7 @@ def create_app(
     )
     async def list_policies(
         session: SessionDep,
-        _actor_id: AdminDep,
+        _principal: ViewerDep,
     ) -> list[PolicyVersionResponse]:
         versions = await policy_service.list_versions(session)
         return [_to_policy_response(v) for v in versions]
@@ -546,7 +859,7 @@ def create_app(
     )
     async def get_active_policy(
         session: SessionDep,
-        _actor_id: AdminDep,
+        _principal: ViewerDep,
     ) -> PolicyVersionResponse:
         active = await policy_service.get_active_version(session)
         if active is None:
@@ -562,14 +875,14 @@ def create_app(
     async def create_policy_draft(
         payload: CreatePolicyDraftRequest,
         session: SessionDep,
-        actor_id: AdminDep,
+        principal: OperatorDep,
     ) -> PolicyVersionResponse:
         draft = await policy_service.create_draft(
             session,
             name=payload.name,
             description=payload.description,
             rego_source=payload.rego_source,
-            actor_id=actor_id,
+            actor_id=principal.actor_id,
         )
         return _to_policy_response(draft)
 
@@ -581,12 +894,12 @@ def create_app(
     async def activate_policy(
         policy_id: uuid.UUID,
         session: SessionDep,
-        actor_id: AdminDep,
+        principal: SecurityAdminDep,
     ) -> PolicyVersionResponse:
         activated = await policy_service.activate_version(
             session,
             policy_id=policy_id,
-            actor_id=actor_id,
+            actor_id=principal.actor_id,
         )
         return _to_policy_response(activated)
 
@@ -598,7 +911,7 @@ def create_app(
     async def simulate_policy(
         payload: PolicySimulateRequest,
         session: SessionDep,
-        _actor_id: AdminDep,
+        _principal: OperatorDep,
     ) -> PolicySimulateResponse:
         agent_res = await session.execute(select(Agent).where(Agent.id == payload.agent_id))
         agent = agent_res.scalar_one_or_none()
@@ -624,7 +937,7 @@ def create_app(
             )
         except CanonicalizationError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
 
@@ -666,10 +979,14 @@ def create_app(
             latency_ms=sim.latency_ms,
         )
 
+    # --------------------------------------------------------------------------
+    # Tamper-Evident Audit & Signed Checkpoint Routes
+    # --------------------------------------------------------------------------
+
     @application.get("/api/v1/audit/logs", response_model=list[AuditLogResponse], tags=["audit"])
     async def list_audit_logs(
         session: SessionDep,
-        _actor_id: AdminDep,
+        _principal: ViewerDep,
         agent_id: uuid.UUID | None = None,
         event_type: str | None = None,
         tool_name: str | None = None,
@@ -710,9 +1027,12 @@ def create_app(
     @application.get("/api/v1/audit/verify", response_model=AuditVerifyResponse, tags=["audit"])
     async def verify_audit_chain(
         session: SessionDep,
-        _actor_id: AdminDep,
+        _principal: ViewerDep,
     ) -> AuditVerifyResponse:
-        verification = await audit_service.verify_chain(session)
+        verification = await audit_service.verify_chain(
+            session,
+            signing_key=resolved_settings.audit_signing_key.get_secret_value(),
+        )
         return AuditVerifyResponse(
             valid=verification.valid,
             checked_count=verification.checked_count,
@@ -720,7 +1040,65 @@ def create_app(
             head_hash=verification.head_hash,
             first_broken_seq_id=verification.first_broken_seq_id,
             reason=verification.reason,
+            checkpoints_checked=verification.checkpoints_checked,
+            checkpoints_valid=verification.checkpoints_valid,
         )
+
+    @application.post(
+        "/api/v1/audit/checkpoints",
+        response_model=AuditCheckpointResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["audit"],
+    )
+    async def create_audit_checkpoint(
+        session: SessionDep,
+        principal: SecurityAdminDep,
+    ) -> AuditCheckpointResponse:
+        try:
+            cp = await audit_service.create_checkpoint(
+                session,
+                actor_id=principal.actor_id,
+                signing_key=resolved_settings.audit_signing_key.get_secret_value(),
+                key_id=resolved_settings.crypto_key_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            ) from exc
+
+        return AuditCheckpointResponse(
+            id=cp.id,
+            through_seq_id=cp.through_seq_id,
+            chain_head_hash=cp.chain_head_hash,
+            key_id=cp.key_id,
+            signature_hmac=cp.signature_hmac,
+            created_by=cp.created_by,
+            created_at=cp.created_at,
+        )
+
+    @application.get(
+        "/api/v1/audit/checkpoints",
+        response_model=list[AuditCheckpointResponse],
+        tags=["audit"],
+    )
+    async def list_audit_checkpoints(
+        session: SessionDep,
+        _principal: ViewerDep,
+    ) -> list[AuditCheckpointResponse]:
+        cps = await audit_service.list_checkpoints(session)
+        return [
+            AuditCheckpointResponse(
+                id=cp.id,
+                through_seq_id=cp.through_seq_id,
+                chain_head_hash=cp.chain_head_hash,
+                key_id=cp.key_id,
+                signature_hmac=cp.signature_hmac,
+                created_by=cp.created_by,
+                created_at=cp.created_at,
+            )
+            for cp in cps
+        ]
 
     return application
 

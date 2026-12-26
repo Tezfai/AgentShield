@@ -1,12 +1,13 @@
-"""Central fail-closed tool-call mediation gateway."""
+"""Central fail-closed tool-call mediation gateway with idempotency, quotas, and taint tracking."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -16,12 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentshield.audit.service import AuditService
 from agentshield.auth.agent_auth import AgentAuthError, verify_agent_credentials
 from agentshield.config.settings import Settings
-from agentshield.db.models import Tool
+from agentshield.db.models import ExecutionRun, IdempotencyRecord, Tool
 from agentshield.gateway.canonicalizer import (
     CanonicalizationError,
     canonical_sha256,
     canonicalize_json,
 )
+from agentshield.gateway.rate_limiter import PostgresRateLimiter, QuotaExceededError
 from agentshield.policy.interface import (
     AgentPolicySubject,
     PolicyDecision,
@@ -31,6 +33,8 @@ from agentshield.policy.interface import (
 )
 from agentshield.redaction.redactor import RedactionPipeline
 from agentshield.tools.registry import ToolRegistry
+
+IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
 class GatewayInvokeRequest(BaseModel):
@@ -42,6 +46,7 @@ class GatewayInvokeRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     run_id: str | None = Field(default=None, max_length=64)
     acting_user_id: str | None = Field(default=None, max_length=128)
+    estimated_tokens: int = Field(default=0, ge=0, le=1_000_000)
 
 
 class GatewayInvokeResponse(BaseModel):
@@ -51,12 +56,15 @@ class GatewayInvokeResponse(BaseModel):
 
     trace_id: str
     request_id: str
+    run_id: str
     tool_name: str
     decision: str
     policy_version: str
     matched_rule_ids: list[str]
+    session_taint_labels: list[str]
     output: dict[str, Any]
     latency_ms: float
+    idempotency_replayed: bool = False
 
 
 class GatewayError(Exception):
@@ -72,6 +80,7 @@ class GatewayError(Exception):
         message: str,
         matched_rule_ids: list[str] | None = None,
         policy_version: str | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -81,10 +90,11 @@ class GatewayError(Exception):
         self.message = message
         self.matched_rule_ids = matched_rule_ids or []
         self.policy_version = policy_version
+        self.headers = headers or {}
 
 
 class GatewayService:
-    """Mediates every protected tool call with fail-closed auth, validation, policy, and audit."""
+    """Mediates protected tool calls with fail-closed auth, quotas, idempotency, taint, and OPA."""
 
     def __init__(
         self,
@@ -94,12 +104,14 @@ class GatewayService:
         policy_engine: PolicyEngine,
         audit_service: AuditService,
         redactor: RedactionPipeline,
+        rate_limiter: PostgresRateLimiter | None = None,
     ) -> None:
         self._settings = settings
         self._tool_registry = tool_registry
         self._policy_engine = policy_engine
         self._audit = audit_service
         self._redactor = redactor
+        self._rate_limiter = rate_limiter or PostgresRateLimiter(settings)
 
     async def invoke(
         self,
@@ -109,6 +121,7 @@ class GatewayService:
         authorization_header: str | None,
         claimed_agent_id: str | None = None,
         trace_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> GatewayInvokeResponse:
         started = time.perf_counter()
         resolved_trace_id = trace_id or uuid.uuid4().hex
@@ -148,7 +161,21 @@ class GatewayService:
 
         agent = auth_agent.agent
 
-        # 2. Verify tool exists in DB & runtime registry and is enabled
+        # 2. Canonicalize & check Idempotency-Key deduplication BEFORE quota/execution
+        clean_idem_key: str | None = None
+        if idempotency_key is not None and idempotency_key.strip():
+            clean_idem_key = idempotency_key.strip()
+            if not IDEMPOTENCY_KEY_RE.match(clean_idem_key):
+                raise GatewayError(
+                    status_code=422,
+                    trace_id=resolved_trace_id,
+                    decision="DENY",
+                    error_code="INVALID_IDEMPOTENCY_KEY",
+                    message="Idempotency-Key must be 1-128 characters of [A-Za-z0-9_.:-]",
+                    matched_rule_ids=["RULE_INVALID_IDEMPOTENCY_KEY"],
+                )
+
+        # 3. Verify tool exists in DB & runtime registry and is enabled
         db_tool_res = await session.execute(select(Tool).where(Tool.name == request.tool_name))
         db_tool = db_tool_res.scalar_one_or_none()
         runtime_tool = self._tool_registry.get(request.tool_name)
@@ -179,7 +206,7 @@ class GatewayService:
                 matched_rule_ids=["RULE_UNKNOWN_OR_DISABLED_TOOL"],
             )
 
-        # 3. Verify pinned manifest hash matches runtime tool definition
+        # 4. Verify pinned manifest hash matches runtime tool definition
         if db_tool.manifest_sha256 != runtime_tool.manifest_sha256:
             await self._persist_audit_or_fail_closed(
                 session,
@@ -206,7 +233,7 @@ class GatewayService:
                 matched_rule_ids=["RULE_TOOL_MANIFEST_MISMATCH"],
             )
 
-        # 4. Canonicalize and validate JSON hygiene (reject control chars, excess depth/size)
+        # 5. Canonicalize & validate JSON hygiene (reject control chars, excess depth/size)
         try:
             canonical_str = canonicalize_json(
                 request.arguments,
@@ -230,10 +257,7 @@ class GatewayService:
                 actor_id=f"agent:{agent.name}",
                 tool_name=db_tool.name,
                 matched_rule_ids=["RULE_INPUT_CANONICALIZATION_FAILED"],
-                payload={
-                    "request_id": request_id,
-                    "error": str(exc),
-                },
+                payload={"request_id": request_id, "error": str(exc)},
             )
             raise GatewayError(
                 status_code=422,
@@ -244,7 +268,88 @@ class GatewayService:
                 matched_rule_ids=["RULE_INPUT_CANONICALIZATION_FAILED"],
             ) from exc
 
-        # 5. Strict Pydantic input schema validation (extra="forbid", strict types)
+        # 6. Check Idempotency-Key deduplication / conflict (409 on mismatched args)
+        request_fingerprint = canonical_sha256(
+            {
+                "tool_name": db_tool.name,
+                "args_sha256": args_sha256,
+                "run_id": request.run_id,
+                "acting_user_id": request.acting_user_id,
+            }
+        )
+        if clean_idem_key is not None:
+            now = datetime.now(UTC)
+            idem_res = await session.execute(
+                select(IdempotencyRecord).where(
+                    IdempotencyRecord.agent_id == agent.id,
+                    IdempotencyRecord.idempotency_key == clean_idem_key,
+                )
+            )
+            existing_idem = idem_res.scalar_one_or_none()
+            if existing_idem is not None and existing_idem.expires_at > now:
+                if existing_idem.request_sha256 != request_fingerprint:
+                    await self._persist_audit_or_fail_closed(
+                        session,
+                        trace_id=resolved_trace_id,
+                        event_type="IDEMPOTENCY_CONFLICT",
+                        decision="DENY",
+                        outcome="CONFLICT",
+                        agent_id=agent.id,
+                        actor_id=f"agent:{agent.name}",
+                        tool_name=db_tool.name,
+                        matched_rule_ids=["RULE_IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD"],
+                        payload={
+                            "request_id": request_id,
+                            "idempotency_key": clean_idem_key,
+                        },
+                    )
+                    raise GatewayError(
+                        status_code=409,
+                        trace_id=resolved_trace_id,
+                        decision="DENY",
+                        error_code="IDEMPOTENCY_CONFLICT",
+                        message="Idempotency-Key already used with different tool or arguments",
+                        matched_rule_ids=["RULE_IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD"],
+                    )
+                cached = GatewayInvokeResponse.model_validate(existing_idem.response_body)
+                return cached.model_copy(update={"idempotency_replayed": True})
+
+        # 7. Enforce per-agent sliding-window rate limits & hourly token quotas (429)
+        try:
+            await self._rate_limiter.check_and_record(
+                session,
+                agent=agent,
+                tool_name=db_tool.name,
+                token_cost=request.estimated_tokens,
+            )
+        except QuotaExceededError as exc:
+            await self._persist_audit_or_fail_closed(
+                session,
+                trace_id=resolved_trace_id,
+                event_type="QUOTA_EXCEEDED",
+                decision="DENY",
+                outcome="RATE_LIMITED",
+                agent_id=agent.id,
+                actor_id=f"agent:{agent.name}",
+                tool_name=db_tool.name,
+                matched_rule_ids=[exc.rule_id],
+                payload={
+                    "request_id": request_id,
+                    "reason": exc.message,
+                    "retry_after_seconds": exc.retry_after_seconds,
+                },
+            )
+            raise GatewayError(
+                status_code=429,
+                trace_id=resolved_trace_id,
+                decision="DENY",
+                error_code="QUOTA_EXCEEDED",
+                message=exc.message,
+                matched_rule_ids=[exc.rule_id],
+                headers={"Retry-After": str(exc.retry_after_seconds)},
+            ) from exc
+
+        # 8. Strict Pydantic input schema validation (extra="forbid", strict types)
         try:
             validated_input = runtime_tool.input_model.model_validate(canonical_args)
         except ValidationError as exc:
@@ -276,7 +381,19 @@ class GatewayService:
                 matched_rule_ids=["RULE_INPUT_SCHEMA_VALIDATION_FAILED"],
             ) from exc
 
-        # 6. Deterministic policy evaluation (strictly fail-closed on any engine error)
+        # 9. Resolve server-side ExecutionRun (enforcing strict per-agent ownership & taint state)
+        run = await self._resolve_or_create_run(
+            session,
+            agent_id=agent.id,
+            agent_name=agent.name,
+            requested_run_id=request.run_id,
+            acting_user_id=request.acting_user_id,
+            trace_id=resolved_trace_id,
+            request_id=request_id,
+            tool_name=db_tool.name,
+        )
+
+        # 10. Deterministic policy evaluation with server-side session taint labels (fail closed)
         policy_input = PolicyInput(
             request_id=request_id,
             trace_id=resolved_trace_id,
@@ -299,7 +416,8 @@ class GatewayService:
             ),
             canonical_args=validated_input.model_dump(mode="json"),
             canonical_args_sha256=args_sha256,
-            acting_user_id=request.acting_user_id,
+            session_taint_labels=list(run.taint_labels),
+            acting_user_id=request.acting_user_id or run.acting_user_id,
         )
 
         decision = await self._evaluate_policy_fail_closed(policy_input)
@@ -317,8 +435,10 @@ class GatewayService:
                 matched_rule_ids=decision.matched_rule_ids,
                 payload={
                     "request_id": request_id,
+                    "run_id": str(run.id),
                     "key_prefix": auth_agent.key_prefix,
                     "args_sha256": args_sha256,
+                    "session_taint_labels": list(run.taint_labels),
                     "arguments": validated_input.model_dump(mode="json"),
                     "rationale": decision.rationale,
                 },
@@ -333,11 +453,10 @@ class GatewayService:
                 policy_version=decision.policy_version,
             )
 
-        # 7. Execute tool within strict timeout & validate output schema
-        timeout_seconds = min(
-            decision.obligations.timeout_ms,
-            self._settings.tool_default_timeout_ms,
-        ) / 1000.0
+        # 11. Execute tool within strict timeout & validate output schema
+        timeout_seconds = (
+            min(decision.obligations.timeout_ms, self._settings.tool_default_timeout_ms) / 1000.0
+        )
 
         try:
             raw_output_model = await asyncio.wait_for(
@@ -361,6 +480,7 @@ class GatewayService:
                 matched_rule_ids=decision.matched_rule_ids,
                 payload={
                     "request_id": request_id,
+                    "run_id": str(run.id),
                     "args_sha256": args_sha256,
                     "timeout_seconds": timeout_seconds,
                 },
@@ -388,6 +508,7 @@ class GatewayService:
                 matched_rule_ids=decision.matched_rule_ids,
                 payload={
                     "request_id": request_id,
+                    "run_id": str(run.id),
                     "args_sha256": args_sha256,
                     "error_type": type(exc).__name__,
                 },
@@ -409,9 +530,44 @@ class GatewayService:
                 redacted_out if isinstance(redacted_out, dict) else {"value": redacted_out}
             )
 
+        # 12. Deterministic server-side session taint propagation based on tool output sensitivity
+        updated_taints = list(run.taint_labels)
+        if runtime_tool.output_sensitivity != "public":
+            if runtime_tool.output_sensitivity not in updated_taints:
+                updated_taints.append(runtime_tool.output_sensitivity)
+                run.taint_labels = updated_taints
+                await session.flush()
+
         latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
 
-        # 8. Persist redacted, hash-chained audit record (fail closed if audit write fails)
+        response_obj = GatewayInvokeResponse(
+            trace_id=resolved_trace_id,
+            request_id=request_id,
+            run_id=str(run.id),
+            tool_name=db_tool.name,
+            decision=decision.effect,
+            policy_version=decision.policy_version,
+            matched_rule_ids=decision.matched_rule_ids,
+            session_taint_labels=updated_taints,
+            output=output_dict,
+            latency_ms=latency_ms,
+            idempotency_replayed=False,
+        )
+
+        # 13. Persist IdempotencyRecord (if requested) + redacted hash-chained audit record
+        if clean_idem_key is not None:
+            session.add(
+                IdempotencyRecord(
+                    agent_id=agent.id,
+                    idempotency_key=clean_idem_key,
+                    request_sha256=request_fingerprint,
+                    response_status=200,
+                    response_body=response_obj.model_dump(mode="json"),
+                    expires_at=datetime.now(UTC)
+                    + timedelta(hours=self._settings.idempotency_ttl_hours),
+                )
+            )
+
         await self._persist_audit_or_fail_closed(
             session,
             trace_id=resolved_trace_id,
@@ -425,24 +581,94 @@ class GatewayService:
             matched_rule_ids=decision.matched_rule_ids,
             payload={
                 "request_id": request_id,
+                "run_id": str(run.id),
                 "key_prefix": auth_agent.key_prefix,
                 "args_sha256": args_sha256,
+                "session_taint_labels": updated_taints,
                 "arguments": validated_input.model_dump(mode="json"),
                 "output": output_dict,
                 "latency_ms": latency_ms,
             },
         )
 
-        return GatewayInvokeResponse(
-            trace_id=resolved_trace_id,
-            request_id=request_id,
-            tool_name=db_tool.name,
-            decision=decision.effect,
-            policy_version=decision.policy_version,
-            matched_rule_ids=decision.matched_rule_ids,
-            output=output_dict,
-            latency_ms=latency_ms,
+        return response_obj
+
+    async def _resolve_or_create_run(
+        self,
+        session: AsyncSession,
+        *,
+        agent_id: uuid.UUID,
+        agent_name: str,
+        requested_run_id: str | None,
+        acting_user_id: str | None,
+        trace_id: str,
+        request_id: str,
+        tool_name: str,
+    ) -> ExecutionRun:
+        if requested_run_id is not None and requested_run_id.strip():
+            try:
+                parsed_run_uuid = uuid.UUID(requested_run_id.strip())
+            except ValueError as exc:
+                raise GatewayError(
+                    status_code=422,
+                    trace_id=trace_id,
+                    decision="DENY",
+                    error_code="INVALID_RUN_ID",
+                    message="run_id must be a valid UUID string",
+                    matched_rule_ids=["RULE_INVALID_RUN_ID"],
+                ) from exc
+
+            res = await session.execute(
+                select(ExecutionRun).where(ExecutionRun.id == parsed_run_uuid)
+            )
+            existing = res.scalar_one_or_none()
+            if existing is not None:
+                if existing.agent_id != agent_id:
+                    await self._persist_audit_or_fail_closed(
+                        session,
+                        trace_id=trace_id,
+                        event_type="RUN_HIJACK_DENIED",
+                        decision="DENY",
+                        outcome="DENIED",
+                        agent_id=agent_id,
+                        actor_id=f"agent:{agent_name}",
+                        tool_name=tool_name,
+                        matched_rule_ids=["RULE_RUN_OWNERSHIP_MISMATCH"],
+                        payload={
+                            "request_id": request_id,
+                            "attempted_run_id": str(parsed_run_uuid),
+                        },
+                    )
+                    raise GatewayError(
+                        status_code=403,
+                        trace_id=trace_id,
+                        decision="DENY",
+                        error_code="RUN_OWNERSHIP_MISMATCH",
+                        message="Execution run does not belong to authenticated agent",
+                        matched_rule_ids=["RULE_RUN_OWNERSHIP_MISMATCH"],
+                    )
+                return existing
+
+            new_run = ExecutionRun(
+                id=parsed_run_uuid,
+                agent_id=agent_id,
+                acting_user_id=acting_user_id,
+                taint_labels=[],
+                status="running",
+            )
+            session.add(new_run)
+            await session.flush()
+            return new_run
+
+        ephemeral_run = ExecutionRun(
+            agent_id=agent_id,
+            acting_user_id=acting_user_id,
+            taint_labels=[],
+            status="running",
         )
+        session.add(ephemeral_run)
+        await session.flush()
+        return ephemeral_run
 
     async def _evaluate_policy_fail_closed(self, policy_input: PolicyInput) -> PolicyDecision:
         try:

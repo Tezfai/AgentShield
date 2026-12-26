@@ -1,10 +1,12 @@
-"""Tool registry and Phase 1 built-in typed tools."""
+"""Tool registry and built-in typed tools."""
 
 from agentshield.tools.base import BaseTool
 from agentshield.tools.builtin import (
     AddNumbersTool,
     DeleteSyntheticRecordTool,
     LookupCatalogTool,
+    MockExternalWebhookTool,
+    ReadSyntheticConfidentialHRTool,
     create_default_tool_registry,
 )
 from agentshield.tools.registry import ToolRegistry
@@ -14,6 +16,8 @@ __all__ = [
     "BaseTool",
     "DeleteSyntheticRecordTool",
     "LookupCatalogTool",
+    "MockExternalWebhookTool",
+    "ReadSyntheticConfidentialHRTool",
     "ToolRegistry",
     "create_default_tool_registry",
 ]

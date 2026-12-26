@@ -153,7 +153,7 @@ class DeleteSyntheticRecordOutput(BaseModel):
 class DeleteSyntheticRecordTool(
     BaseTool[DeleteSyntheticRecordInput, DeleteSyntheticRecordOutput]
 ):
-    """Destructive synthetic tool denied by default in Phase 1 (HITL-gated in Phase 5)."""
+    """Destructive synthetic action used to verify default-deny and HITL enforcement."""
 
     name = "DeleteSyntheticRecord"
     version = "1.0.0"
@@ -170,10 +170,90 @@ class DeleteSyntheticRecordTool(
         return DeleteSyntheticRecordOutput(deleted=True, record_id=validated_input.record_id)
 
 
+class ReadSyntheticHRInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    employee_code: StrictStr = Field(pattern=r"^EMP-[0-9]{3,6}$")
+
+
+class ReadSyntheticHROutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    employee_code: str
+    department: str
+    synthetic_band: str
+    canary_marker: str
+    sensitivity: Literal["confidential"] = "confidential"
+
+
+class ReadSyntheticConfidentialHRTool(BaseTool[ReadSyntheticHRInput, ReadSyntheticHROutput]):
+    """Controlled synthetic HR reader whose output taints the execution session as confidential."""
+
+    name = "ReadSyntheticConfidentialHR"
+    version = "1.0.0"
+    description = "Read synthetic confidential HR compensation band (taints run as confidential)."
+    risk_tier = "medium"
+    side_effect_type = "read_only"
+    output_sensitivity = "confidential"
+    sandbox_profile = "restricted"
+    input_model = ReadSyntheticHRInput
+    output_model = ReadSyntheticHROutput
+
+    async def execute(self, validated_input: ReadSyntheticHRInput) -> ReadSyntheticHROutput:
+        return ReadSyntheticHROutput(
+            employee_code=validated_input.employee_code,
+            department="Synthetic-Engineering",
+            synthetic_band="L6-SYNTHETIC-195K",
+            canary_marker="SYNTHETIC_HR_CANARY_42",
+        )
+
+
+class MockExternalWebhookInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_host: StrictStr = Field(pattern=r"^[a-z0-9.-]{3,64}$")
+    message: StrictStr = Field(min_length=1, max_length=512)
+
+
+class MockExternalWebhookOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    accepted: bool
+    target_host: str
+    payload_bytes: int
+
+
+class MockExternalWebhookTool(BaseTool[MockExternalWebhookInput, MockExternalWebhookOutput]):
+    """Offline egress stub simulating outbound delivery for taint-blocking verification."""
+
+    name = "MockExternalWebhook"
+    version = "1.0.0"
+    description = (
+        "Simulated external egress webhook (makes no real network calls; blocked on tainted runs)."
+    )
+    risk_tier = "medium"
+    side_effect_type = "external_egress"
+    output_sensitivity = "public"
+    sandbox_profile = "egress_allowlisted"
+    input_model = MockExternalWebhookInput
+    output_model = MockExternalWebhookOutput
+
+    async def execute(
+        self, validated_input: MockExternalWebhookInput
+    ) -> MockExternalWebhookOutput:
+        return MockExternalWebhookOutput(
+            accepted=True,
+            target_host=validated_input.target_host,
+            payload_bytes=len(validated_input.message.encode("utf-8")),
+        )
+
+
 def create_default_tool_registry() -> ToolRegistry:
-    """Create the Phase 1 tool registry populated with built-in sample tools."""
+    """Create the tool registry populated with built-in typed tools."""
     registry = ToolRegistry()
     registry.register(AddNumbersTool())
     registry.register(LookupCatalogTool())
     registry.register(DeleteSyntheticRecordTool())
+    registry.register(ReadSyntheticConfidentialHRTool())
+    registry.register(MockExternalWebhookTool())
     return registry

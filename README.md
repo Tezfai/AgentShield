@@ -9,14 +9,14 @@
 
 ## Project Status
 
-**Current Milestone:** **Phase 2 Complete — Core Control Plane, OPA/Rego Deterministic Policy Engine, Policy Versioning & Initial Enterprise Console.**
+**Current Milestone:** **Phase 3 Complete — Hardened Auth & RBAC, Quotas, Idempotency, Session Taint Tracking & Signed Audit Checkpoints.**
 
-- **Control Plane & Persistence:** FastAPI async API, PostgreSQL 16 (`infra/docker-compose.yml`) with separate migration (`agentshield_migrator`) and least-privilege runtime (`agentshield_app`) roles, Alembic migrations, strict Pydantic v2 validation, RFC 8785 JSON canonicalizer, and pre-persistence `RedactionPipeline`.
-- **Agent Identity & Mediation:** 256-bit peppered HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` spoofing defense, instant revocation, manifest-pinned built-in tools, and OpenAI Agents SDK sample harness (`MathBot`) with a zero-cost deterministic `ScriptedModel` adapter.
-- **Deterministic Policy Engine:** Hardened OPA 1.4.2 (`openpolicyagent/opa:1.4.2-static`) enforcing Rego v1 default-deny tri-state decisions (`ALLOW` / `DENY` / `REQUIRE_APPROVAL`), immutable `policy_versions` with single-active DB constraint, isolated draft compilation & dry-run simulation, atomic activation/rollback, and fail-closed outage behavior.
-- **Tamper-Evident Auditing:** Append-only `audit_logs` enforced by both PostgreSQL role revocation (`REVOKE UPDATE, DELETE`) and a `BEFORE UPDATE OR DELETE` trigger, sequential advisory-locked SHA-256 hash chain, and cryptographic `/api/v1/audit/verify`.
+- **Control Plane & Persistence:** FastAPI async API, PostgreSQL 16 (`infra/docker-compose.yml`) with separate migration (`agentshield_migrator`) and least-privilege runtime (`agentshield_app`) roles, Alembic migrations (`0001`–`0003`), strict Pydantic v2 validation, RFC 8785 JSON canonicalizer, and pre-persistence `RedactionPipeline`.
+- **Agent Identity, Admin RBAC & Key Lifecycle:** Rotatable, expirable, revocable 256-bit peppered HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` spoofing defense, salted `scrypt` + HS256 local JWT & pluggable Auth0 OIDC RS256 JWKS admin auth with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`), and OpenAI Agents SDK sample harness (`MathBot`).
+- **Deterministic Policy Engine & Taint Tracking:** Hardened OPA 1.4.2 (`openpolicyagent/opa:1.4.2-static`) enforcing Rego v1 default-deny tri-state decisions (`ALLOW` / `DENY` / `REQUIRE_APPROVAL`), immutable `policy_versions`, isolated draft compilation & dry-run simulation, atomic activation/rollback, server-side `ExecutionRun` taint propagation blocking multi-step exfiltration, `Idempotency-Key` anti-replay/conflict (`409`), and PostgreSQL sliding-window rate/token quotas (`429`).
+- **Tamper-Evident Auditing:** Append-only `audit_logs` and HMAC-SHA256 signed `audit_checkpoints` enforced by both PostgreSQL role revocation (`REVOKE UPDATE, DELETE`) and immutability triggers, advisory-locked SHA-256 hash chain, and `/api/v1/audit/verify`.
 - **Enterprise Frontend Console:** Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS 4 console covering Overview, Agents & Keys, Tool Registry, Policies & Simulator, and Audit History via an allowlisted server-side API proxy.
-- **Upcoming:** Auth hardening (key rotation, JWT/OIDC RBAC), idempotency, rate/token quotas, runtime session taint tracking, hardened Docker tool sandboxing & MCP, HITL approval workflows, OpenTelemetry/Jaeger, and reproducible security benchmarks.
+- **Upcoming:** Hardened Docker tool sandboxing & MCP (Phase 4), cryptographically bound HITL approval workflows (Phase 5), remaining console views & SSE (Phase 6), OpenTelemetry/Jaeger & CI gates (Phase 7), and reproducible security benchmarks (Phase 8).
 
 ---
 
