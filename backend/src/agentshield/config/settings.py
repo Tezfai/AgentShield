@@ -1,0 +1,109 @@
+"""Typed environment-driven configuration for AgentShield Control Plane."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables and optional .env file."""
+
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # Core Control Plane
+    app_env: Literal["development", "test", "staging", "production"] = "development"
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    cors_allowed_origins: str = "http://localhost:3000"
+
+    # PostgreSQL (separate runtime vs. migration URLs for least privilege)
+    database_url: SecretStr = Field(
+        default=SecretStr(
+            "postgresql+asyncpg://agentshield_app:agentshield_local_app_dev@127.0.0.1:5432/agentshield"
+        )
+    )
+    database_migration_url: SecretStr = Field(
+        default=SecretStr(
+            "postgresql+asyncpg://agentshield_migrator:agentshield_local_migrator_dev@127.0.0.1:5432/agentshield"
+        )
+    )
+
+    # Policy Engine (Phase 2 OPA/Rego primary; Phase 1 baseline retained as pluggable option)
+    policy_engine: Literal["phase1_baseline", "opa"] = "opa"
+    opa_url: str = "http://127.0.0.1:8181"
+    opa_timeout_ms: int = Field(default=1000, ge=50, le=30000)
+    policy_fail_closed: bool = True
+    default_policy_path: str = "../policies/agentshield/authz.rego"
+
+    # Cryptographic keys & peppers (never printed or logged)
+    agent_key_pepper: SecretStr = Field(
+        default=SecretStr("dev-only-insecure-pepper-replace-with-64-hex-chars-in-env")
+    )
+    admin_bootstrap_token: SecretStr = Field(
+        default=SecretStr("dev-only-bootstrap-admin-token-replace-in-env")
+    )
+    jwt_signing_secret: SecretStr = Field(
+        default=SecretStr("dev-only-jwt-secret-replace-with-64-hex-chars-in-env")
+    )
+    audit_signing_key: SecretStr = Field(
+        default=SecretStr("dev-only-audit-key-replace-with-64-hex-chars-in-env")
+    )
+
+    # Tool execution bounds
+    tool_default_timeout_ms: int = Field(default=5000, ge=100, le=60000)
+    max_payload_bytes: int = Field(default=65536, ge=1024, le=1048576)
+    max_json_depth: int = Field(default=10, ge=2, le=32)
+
+    # LLM Provider (mock default for zero-cost reproducible dev/CI)
+    llm_provider: Literal["mock", "openai"] = "mock"
+    openai_api_key: SecretStr | None = None
+    openai_default_model: str = "gpt-4.1-mini"
+    openai_tracing_disabled: bool = True
+
+    @field_validator("policy_fail_closed")
+    @classmethod
+    def enforce_fail_closed(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("POLICY_FAIL_CLOSED cannot be disabled; fail-closed is non-negotiable")
+        return value
+
+    @field_validator("agent_key_pepper", "admin_bootstrap_token")
+    @classmethod
+    def validate_non_empty_secret(cls, value: SecretStr) -> SecretStr:
+        if len(value.get_secret_value().strip()) < 16:
+            raise ValueError("Security secrets must be at least 16 characters long")
+        return value
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_allowed_origins.split(",") if origin.strip()]
+
+    def registered_runtime_secrets(self) -> set[str]:
+        """Return active secret strings for exact-match scrubbing in RedactionPipeline."""
+        secrets: set[str] = {
+            self.agent_key_pepper.get_secret_value(),
+            self.admin_bootstrap_token.get_secret_value(),
+            self.jwt_signing_secret.get_secret_value(),
+            self.audit_signing_key.get_secret_value(),
+        }
+        if self.openai_api_key is not None:
+            key = self.openai_api_key.get_secret_value().strip()
+            if key and not key.startswith("sk-proj-REPLACE"):
+                secrets.add(key)
+        return {s for s in secrets if len(s) >= 8}
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Cached Settings loader for FastAPI dependency injection."""
+    return Settings()

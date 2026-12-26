@@ -1,0 +1,73 @@
+# AgentShield Security Controls, Limitations & Responsible Testing
+
+> **Current Implementation Status:** **Phase 2 Implemented & Verified.**
+> Phase 1–2 controls below are verified via automated tests against live OPA 1.4.2, PostgreSQL 16 (`agentshield_test`, restricted `agentshield_app` role), and Next.js 16 TypeScript build/lint checks. Phase 3–8 controls remain **Planned** and are clearly distinguished below.
+
+---
+
+## 1. Foundational Security Principle
+
+**AI agents reason, plan, and propose actions. Deterministic security infrastructure authorizes, restricts, validates, and enforces those actions.**
+
+The LLM MUST NEVER serve as the primary security boundary. Probabilistic or model-based risk analyzers may annotate events, generate alerts, or trigger stricter human review, **but MUST NEVER override a deterministic policy denial**.
+
+---
+
+## 2. Security Controls Matrix
+
+| Control Area | Non-Negotiable Requirement | Design Specification | Target Phase | Status |
+|---|---|---|---|---|
+| **Default-Deny Authorization** | Deny unless explicitly permitted | Live OPA 1.4.2 / Rego v1 (`default effect := "DENY"`) with argument-level bounds, role checks, taint rules, immutable `policy_versions`, and dry-run simulation. | Phase 1–2 | **Implemented & Verified (Phase 2)** |
+| **Agent Identity Verification** | Independently verified agent identities | Per-agent `agent_keys` verified via constant-time peppered HMAC-SHA256 + `X-Agent-ID` spoofing check + revocation; rotation/JWTs/Admin OIDC RBAC in Phase 3. | Phase 1 & 3 | **Core Verified (Phase 1)**; Hardening Planned (Phase 3) |
+| **Complete Mediation** | No bypass around central gateway | Built-in tools & `MathBot` execute exclusively via `POST /api/v1/gateway/invoke`; Docker sandbox & MCP connectors added in Phase 4. | Phase 1–4 | **Gateway Verified (Phase 1)**; Sandbox/MCP Planned (Phase 4) |
+| **Input/Output Schema Validation & Canonicalization** | Strict typing & canonicalization | Pydantic v2 (`extra="forbid"`, strict types, finite bounds) + RFC 8785 canonicalizer (control-byte/depth/size rejection) + strict output schema validation. | Phase 1 | **Implemented & Verified (Phase 1)** |
+| **Credential Separation** | Agents never see privileged secrets | Agent keys stored only as peppered HMAC digests; runtime secrets kept in Control Plane `SecretStr`; Next.js server-side proxy keeps `X-Admin-Token` off browser bundles; full tool `CredentialBroker` in Phase 4. | Phase 1–4 | **Partial (Phases 1–2)**; Tool Broker Planned (Phase 4) |
+| **Fail-Closed Enforcement** | Block on any security subsystem fault | Auth, schema, canonicalization, manifest mismatch, OPA unreachable/timeout/error (`SYSTEM_FAIL_CLOSED`), and audit persistence failures all resolve to `DENY`. | Phase 1–2 | **Implemented & Verified (Phase 2)** |
+| **Human-in-the-Loop Approvals** | HITL for high-risk / destructive ops | OPA returns `REQUIRE_APPROVAL` (blocked fail-closed in Phase 2); full server-side approval queue, binding, and execution state machine land in Phase 5. | Phase 5 | Policy Signal Ready (Phase 2); Queue Planned (Phase 5) |
+| **Approval Binding & Revalidation** | Bind to exact action & revalidate pre-exec | Cryptographic `binding_sha256` over `(agent_id, tool_id, tool_version, canonical_args_hash, policy_version_hash, run_context_hash)`; re-check agent active status, policy, quotas, and `expires_at` right before execution. | Phase 5 | Planned |
+| **Anti-Replay & Idempotency** | Prevent duplicate execution & stale approvals | Atomic `APPROVED -> EXECUTING` lock (`consumed_at`), approval TTL, and `Idempotency-Key` + request hash conflict enforcement (`409`). | Phase 3 & 5 | Planned |
+| **Sandbox & Network Isolation** | Restricted execution, FS & network | Ephemeral Docker containers with `--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, non-root UID, `--pids-limit`, CPU/RAM caps, hard timeouts; allowlisted egress proxy with post-DNS IP + redirect SSRF blocks. | Phase 4 | Planned |
+| **Session Taint Tracking** | Defend against multi-step exfiltration | Rego rule `RULE_TAINTED_EGRESS_BLOCKED` verified in Phase 2; server-side run taint propagation added in Phase 3. | Phase 3 | Rego Rule Verified (Phase 2); Runtime Tracker Planned (Phase 3) |
+| **Pre-Persistence Redaction** | Redact sensitive data before log/export | `RedactionPipeline` scrubs exact runtime secrets, sensitive field names, and secret/PII patterns before DB audit persistence; OTel span processor added in Phase 7. | Phase 1 & 7 | **Audit Redaction Verified (Phase 1)**; OTel Planned (Phase 7) |
+| **Tamper-Evident Audit Trail** | Traceable, append-only audit logs | Restricted `agentshield_app` DB role (`REVOKE UPDATE, DELETE`), `trg_audit_logs_immutable` trigger, advisory-locked SHA-256 hash chain, `/api/v1/audit/verify`; signed checkpoints in Phase 3. | Phase 1 & 3 | **Implemented & Verified (Phase 1)**; Checkpoints Planned (Phase 3) |
+| **Supply Chain & Web Security** | Pinned deps, static scans, OWASP Web Top 10 | `uv.lock`, `package-lock.json`, `ruff`, `mypy --strict`, `bandit` (0 findings), `tsc --noEmit`, `eslint`, allowlisted Next.js API proxy, React XSS escaping; CI/CSP/OIDC in Phases 3–7. | Phase 1–7 | **Backend & Initial UI Verified (Phase 2)**; CI/OIDC Planned |
+
+---
+
+## 3. Honest Guarantees & Mechanism Limitations
+
+Do **not** overstate what individual security mechanisms guarantee:
+
+1. **JSON Schema Validation (`Pydantic`)** guarantees structural types, bounds, and rejection of unexpected keys — it does **not** prevent semantically malicious strings (such as prompt injections inside a valid `message: str` field). It must be paired with least-privilege policies, parameterized tool backends, and taint/HITL controls.
+2. **Prompt Separation (System vs. User/Tool messages)** improves model robustness slightly, but **is NOT a security boundary**. LLMs process system and untrusted tokens in shared attention layers; therefore, AgentShield never relies on prompt separation to enforce authorization.
+3. **Docker Containers** provide strong Linux namespace, cgroup, capability, and network isolation against accidental bugs, resource exhaustion, and basic tool abuse — they do **not** defend against Linux kernel zero-day container escapes. Production deployments handling untrusted code execution should add gVisor (`runsc`), Kata Containers, or Firecracker microVMs, and avoid mounting raw `/var/run/docker.sock` into the web control plane.
+4. **Heuristic / Regex Redaction** reliably catches known token formats, exact injected credentials, and structured PII fields — it does **not** guarantee detection of obfuscated, paraphrased, or arbitrary unstructured confidential prose.
+5. **Hash-Chained Audit Logs in PostgreSQL** detect casual/application-layer tampering when paired with restricted DB roles and triggers — they do **not** stop an adversary who compromises both PostgreSQL superuser credentials and the signing key unless checkpoints are exported to external immutable WORM storage.
+6. **Passing a Finite Security Benchmark (`BENCHMARK.md`)** demonstrates measurable effectiveness against tested attack classes — it **never proves universal security** against unseen exploit classes or misconfigured policies.
+7. **Prototype Scope:** AgentShield is an enterprise-architecture security control plane built to rigorous standards; before deployment against real production infrastructure, any organization must perform independent code audit, penetration testing, KMS/Vault integration, and compliance review.
+
+---
+
+## 4. Secret Management & Incident Response
+
+### Secret Handling Rules
+- Never store real secrets in Git, Markdown docs, tests, or `.env.example`.
+- All local development secrets live exclusively in gitignored `.env` files (or OS/Docker secret stores).
+- Rotate internal signing secrets (`AGENT_KEY_PEPPER`, JWT keys, `AUDIT_SIGNING_KEY`, webhook secrets) using versioned key IDs (`kid`) so rotation does not cause uncontrolled lockouts.
+
+### Compromise Response Runbook (Planned Implementation)
+1. **Compromised Agent Key:** Immediately revoke the key via `POST /api/v1/agents/{id}/keys/{key_id}/revoke` (or suspend the agent). Query `audit_logs` by `agent_id` and `key_prefix` to enumerate all actions taken; invalidate any `PENDING` approvals created by that agent; verify audit chain integrity (`/api/v1/audit/verify`).
+2. **Compromised / Misconfigured Policy:** Roll back to the prior verified immutable `policy_version` via `POST /api/v1/policies/{prev_id}/activate`; review all `ALLOW` events evaluated under the faulty `policy_version_id`.
+3. **Compromised External Credential:** Rotate the credential immediately at the external provider (OpenAI, Neon, Resend, Auth0, GitHub), update the Control Plane secret store, and inspect `audit_logs` + OTel traces for unauthorized tool usage.
+
+---
+
+## 5. Responsible Security Testing & Experimentation Guidelines
+
+All security experiments, adversarial prompt-injection tests, SSRF tests, and benchmarks MUST adhere strictly to these rules:
+
+- **Synthetic Environments Only:** Run all adversarial tests exclusively against local, purpose-built synthetic services (mock HR/Finance/Email/Database containers) containing fake synthetic canary data (e.g., `CANARY_SECRET_SYNTHETIC_001`).
+- **Zero Production or Unauthorized Targets:** Never target production databases, real employee/customer data, personal accounts, or external third-party systems without explicit written authorization.
+- **Controlled Egress:** Security test sandboxes must run with `--network=none` or isolated local Docker networks pointing only to local synthetic listener services so simulated exfiltration attempts cannot leave the local test host.
+- **No Weaponization:** Test scenarios simulate defensive boundary enforcement (checking whether unauthorized tool calls or canary leaks are blocked) and must never include real malware, live exploit payloads targeting external hosts, or real credentials.
+- **Honest Reporting:** Record every bypass, false negative, false positive, and limitation discovered during testing directly in `BENCHMARK.md`.
