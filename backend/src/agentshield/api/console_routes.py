@@ -27,16 +27,24 @@ from agentshield.api.schemas import (
     TraceEventStage,
     TraceSummaryResponse,
 )
-from agentshield.audit.service import AuditService
+from agentshield.audit.service import GENESIS_HASH, AuditService
+from agentshield.audit.verifier import (
+    AuditProofBundle,
+    AuditProofCheckpoint,
+    AuditProofEntry,
+    compute_proof_bundle_sha256,
+    verify_audit_proof_bundle,
+)
 from agentshield.config.settings import Settings
 from agentshield.credentials.broker import CredentialBroker
-from agentshield.db.models import AuditLog, BenchmarkRun, ExecutionRun
+from agentshield.db.models import AuditCheckpoint, AuditLog, BenchmarkRun, ExecutionRun
 from agentshield.db.session import DatabaseManager
 from agentshield.policy.opa_engine import OPAPolicyEngine
 from agentshield.redaction.redactor import VALUE_PATTERNS
 from agentshield.sandbox.docker_executor import DockerSandboxExecutor
 
 INCIDENT_SEVERITY_MAP: dict[str, tuple[Literal["critical", "high", "medium"], str]] = {
+    "AGENT_EMERGENCY_CONTAINED": ("critical", "SOC Emergency Agent Containment"),
     "AGENT_CIRCUIT_BREAKER_TRIPPED": ("critical", "Automated Agent Quarantine (Circuit Breaker)"),
     "DELEGATION_DENIED": ("critical", "Multi-Agent Delegation Escalation / Violation"),
     "SSRF_BLOCKED": ("critical", "SSRF / Network Pivot"),
@@ -450,6 +458,96 @@ def build_console_router() -> APIRouter:
             headers={
                 "Content-Disposition": 'attachment; filename="agentshield-audit-export.json"',
                 "Cache-Control": "no-store",
+            },
+        )
+
+    @router.get("/audit/proof-bundle", tags=["audit"])
+    async def export_audit_proof_bundle(
+        request: Request,
+        session: SessionDep,
+        _principal: ViewerDep,
+    ) -> Response:
+        """Export a complete, WORM-ready cryptographic audit proof bundle verifiable offline."""
+        settings: Settings = request.app.state.settings
+        log_rows = list(
+            (await session.execute(select(AuditLog).order_by(AuditLog.seq_id.asc())))
+            .scalars()
+            .all()
+        )
+        cp_rows = list(
+            (
+                await session.execute(
+                    select(AuditCheckpoint).order_by(AuditCheckpoint.through_seq_id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+        entries = [
+            AuditProofEntry(
+                seq_id=r.seq_id,
+                id=r.id,
+                timestamp=r.timestamp,
+                trace_id=r.trace_id,
+                event_type=r.event_type,
+                agent_id=r.agent_id,
+                actor_id=r.actor_id,
+                tool_name=r.tool_name,
+                decision=r.decision,
+                policy_version_id=r.policy_version_id,
+                matched_rule_ids=list(r.matched_rule_ids),
+                redacted_payload=dict(r.redacted_payload),
+                outcome=r.outcome,
+                prev_hash=r.prev_hash,
+                entry_hash=r.entry_hash,
+            )
+            for r in log_rows
+        ]
+        checkpoints = [
+            AuditProofCheckpoint(
+                id=cp.id,
+                through_seq_id=cp.through_seq_id,
+                chain_head_hash=cp.chain_head_hash,
+                key_id=cp.key_id,
+                signature_hmac=cp.signature_hmac,
+                created_by=cp.created_by,
+                created_at=cp.created_at,
+            )
+            for cp in cp_rows
+        ]
+
+        serialized_entries = [e.model_dump(mode="json") for e in entries]
+        serialized_checkpoints = [c.model_dump(mode="json") for c in checkpoints]
+        bundle_digest = compute_proof_bundle_sha256(
+            entries=serialized_entries,
+            checkpoints=serialized_checkpoints,
+        )
+        head_seq_id = entries[-1].seq_id if entries else None
+        head_hash = entries[-1].entry_hash if entries else GENESIS_HASH
+
+        bundle = AuditProofBundle(
+            exported_at=datetime.now(UTC),
+            entries_count=len(entries),
+            checkpoints_count=len(checkpoints),
+            head_seq_id=head_seq_id,
+            head_hash=head_hash,
+            bundle_sha256=bundle_digest,
+            entries=entries,
+            checkpoints=checkpoints,
+        )
+        self_check = verify_audit_proof_bundle(
+            bundle,
+            signing_key=settings.audit_signing_key.get_secret_value(),
+        )
+        return Response(
+            content=bundle.model_dump_json(indent=2),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": 'attachment; filename="agentshield-audit-proof-bundle.json"',
+                "Cache-Control": "no-store",
+                "X-AgentShield-Bundle-SHA256": bundle_digest,
+                "X-AgentShield-Proof-Valid": "true" if self_check.valid else "false",
             },
         )
 

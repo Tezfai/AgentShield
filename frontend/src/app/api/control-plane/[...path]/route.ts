@@ -108,6 +108,14 @@ async function forwardRequest(
     if (disposition) {
       outHeaders["Content-Disposition"] = disposition;
     }
+    const bundleSha = upstreamResponse.headers.get("x-agentshield-bundle-sha256");
+    if (bundleSha) {
+      outHeaders["X-AgentShield-Bundle-SHA256"] = bundleSha;
+    }
+    const proofValid = upstreamResponse.headers.get("x-agentshield-proof-valid");
+    if (proofValid) {
+      outHeaders["X-AgentShield-Proof-Valid"] = proofValid;
+    }
 
     return new NextResponse(responseText, {
       status: upstreamResponse.status,

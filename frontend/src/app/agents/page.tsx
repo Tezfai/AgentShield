@@ -9,10 +9,13 @@ import {
   PlayCircle,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShieldOff,
+  SlidersHorizontal,
 } from "lucide-react";
 import { controlPlaneApi, ControlPlaneApiError } from "@/lib/api";
 import type {
+  AgentContainResponse,
   AgentRecord,
   CreateAgentResponse,
   RotateAgentKeyResponse,
@@ -36,9 +39,16 @@ export default function AgentsPage() {
     agentName: string;
     response: RotateAgentKeyResponse;
   } | null>(null);
+  const [containmentBanner, setContainmentBanner] = useState<AgentContainResponse | null>(null);
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
   const [releaseTargetId, setReleaseTargetId] = useState<string | null>(null);
   const [releaseReason, setReleaseReason] = useState("");
+  const [containTargetId, setContainTargetId] = useState<string | null>(null);
+  const [containReason, setContainReason] = useState("");
+  const [editTargetId, setEditTargetId] = useState<string | null>(null);
+  const [editRoles, setEditRoles] = useState("");
+  const [editTools, setEditTools] = useState<string[]>([]);
+  const [editReason, setEditReason] = useState("");
   const [copied, setCopied] = useState(false);
 
   const fetchAgentsAndTools = useCallback(async () => {
@@ -216,6 +226,81 @@ export default function AgentsPage() {
     }
   };
 
+  const handleContainAgent = async (agent: AgentRecord) => {
+    const trimmed = containReason.trim();
+    if (trimmed.length < 5) {
+      setError("Enter an emergency containment reason (at least 5 characters).");
+      return;
+    }
+    setBusyAgentId(agent.id);
+    setError(null);
+    setContainmentBanner(null);
+    try {
+      const res = await controlPlaneApi.containAgent(agent.id, trimmed);
+      setContainmentBanner(res);
+      setContainTargetId(null);
+      setContainReason("");
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof ControlPlaneApiError
+          ? `${err.errorCode}: ${err.message}`
+          : "Failed to execute emergency containment.",
+      );
+    } finally {
+      setBusyAgentId(null);
+    }
+  };
+
+  const openPermissionsEditor = (agent: AgentRecord) => {
+    if (editTargetId === agent.id) {
+      setEditTargetId(null);
+      return;
+    }
+    setEditTargetId(agent.id);
+    setEditRoles(agent.roles.join(", "));
+    setEditTools([...agent.allowed_tools]);
+    setEditReason("");
+  };
+
+  const toggleEditTool = (toolName: string) => {
+    setEditTools((prev) =>
+      prev.includes(toolName) ? prev.filter((t) => t !== toolName) : [...prev, toolName],
+    );
+  };
+
+  const handleSavePermissions = async (agent: AgentRecord) => {
+    const trimmed = editReason.trim();
+    if (trimmed.length < 5) {
+      setError("Enter an audit reason (at least 5 characters) before updating permissions.");
+      return;
+    }
+    setBusyAgentId(agent.id);
+    setError(null);
+    try {
+      const roles = editRoles
+        .split(",")
+        .map((r) => r.trim())
+        .filter(Boolean);
+      await controlPlaneApi.updateAgentPermissions(agent.id, {
+        roles,
+        allowed_tools: editTools,
+        reason: trimmed,
+      });
+      setEditTargetId(null);
+      setEditReason("");
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof ControlPlaneApiError
+          ? `${err.errorCode}: ${err.message}`
+          : "Failed to update agent permissions.",
+      );
+    } finally {
+      setBusyAgentId(null);
+    }
+  };
+
   const handleCopyKey = async (key: string) => {
     try {
       await navigator.clipboard.writeText(key);
@@ -233,8 +318,8 @@ export default function AgentsPage() {
           Agents &amp; Cryptographic Identities
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Provision agent identities with least-privilege tool allowlists and manage peppered
-          HMAC-SHA256 API keys.
+          Provision agent identities with least-privilege tool allowlists, adjust permissions,
+          manage peppered HMAC-SHA256 API keys, and execute atomic SOC emergency containment.
         </p>
       </div>
 
@@ -244,6 +329,19 @@ export default function AgentsPage() {
           className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-md text-sm font-mono"
         >
           {error}
+        </div>
+      )}
+
+      {containmentBanner && (
+        <div className="bg-red-50 border border-red-300 text-red-950 px-4 py-3 rounded-md text-xs font-mono space-y-1">
+          <div className="font-semibold">
+            Emergency Containment Completed for {containmentBanner.agent.name}
+          </div>
+          <div>
+            Status: suspended &bull; Revoked API Keys: {containmentBanner.revoked_keys_count} &bull;
+            Auto-Rejected HITL Approvals: {containmentBanner.rejected_approvals_count} &bull;
+            trace_id: {containmentBanner.trace_id}
+          </div>
         </div>
       )}
 
@@ -487,6 +585,27 @@ export default function AgentsPage() {
                               <RefreshCw className="w-3 h-3" />
                               Rotate Key
                             </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => openPermissionsEditor(agent)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 rounded hover:bg-indigo-100 disabled:opacity-50"
+                            >
+                              <SlidersHorizontal className="w-3 h-3" />
+                              Edit Scope
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setContainTargetId(containTargetId === agent.id ? null : agent.id);
+                                setContainReason("");
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-red-800 bg-red-50 border border-red-200 rounded hover:bg-red-100 disabled:opacity-50"
+                            >
+                              <ShieldAlert className="w-3 h-3" />
+                              Contain
+                            </button>
                           </div>
                         )}
                         {agent.status === "suspended" && releaseTargetId === agent.id && (
@@ -510,6 +629,98 @@ export default function AgentsPage() {
                               <button
                                 type="button"
                                 onClick={() => setReleaseTargetId(null)}
+                                className="px-2 py-1 text-[11px] text-slate-600 hover:underline"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        {containTargetId === agent.id && (
+                          <div className="bg-red-50 border border-red-200 rounded p-2 space-y-1.5 max-w-xs">
+                            <div className="text-[11px] font-semibold text-red-900">
+                              Suspend + revoke all keys + reject pending HITL
+                            </div>
+                            <input
+                              type="text"
+                              value={containReason}
+                              onChange={(e) => setContainReason(e.target.value)}
+                              placeholder="Containment justification (min 5 chars)..."
+                              className="w-full px-2 py-1 text-xs bg-white border border-red-300 rounded"
+                            />
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleContainAgent(agent)}
+                                className="px-2 py-1 text-[11px] font-medium bg-red-700 text-white rounded hover:bg-red-800 disabled:opacity-50"
+                              >
+                                Execute Containment
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setContainTargetId(null)}
+                                className="px-2 py-1 text-[11px] text-slate-600 hover:underline"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        {editTargetId === agent.id && (
+                          <div className="bg-indigo-50 border border-indigo-200 rounded p-2.5 space-y-2 max-w-sm">
+                            <div className="text-[11px] font-semibold text-indigo-950">
+                              Least-Privilege Roles &amp; Tool Allowlist
+                            </div>
+                            <input
+                              type="text"
+                              value={editRoles}
+                              onChange={(e) => setEditRoles(e.target.value)}
+                              placeholder="Roles (comma-separated)..."
+                              className="w-full px-2 py-1 text-xs font-mono bg-white border border-indigo-300 rounded"
+                            />
+                            <div className="flex flex-wrap gap-1.5">
+                              {tools.map((tool) => {
+                                const checked = editTools.includes(tool.name);
+                                return (
+                                  <label
+                                    key={tool.id}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-mono cursor-pointer ${
+                                      checked
+                                        ? "bg-indigo-700 text-white border-indigo-700"
+                                        : "bg-white text-slate-700 border-indigo-200"
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleEditTool(tool.name)}
+                                      className="sr-only"
+                                    />
+                                    {tool.name}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                            <input
+                              type="text"
+                              value={editReason}
+                              onChange={(e) => setEditReason(e.target.value)}
+                              placeholder="Audit reason (min 5 chars)..."
+                              className="w-full px-2 py-1 text-xs bg-white border border-indigo-300 rounded"
+                            />
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleSavePermissions(agent)}
+                                className="px-2.5 py-1 text-[11px] font-medium bg-indigo-700 text-white rounded hover:bg-indigo-800 disabled:opacity-50"
+                              >
+                                Save Scope
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditTargetId(null)}
                                 className="px-2 py-1 text-[11px] text-slate-600 hover:underline"
                               >
                                 Cancel

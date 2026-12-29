@@ -340,3 +340,27 @@ export interface SystemConfigRecord {
   credential_broker_scopes: string[];
   redaction_pattern_labels: string[];
 }
+
+export interface AgentContainResponse {
+  agent: AgentRecord;
+  previous_status: string;
+  revoked_keys_count: number;
+  rejected_approvals_count: number;
+  reason: string;
+  trace_id: string;
+}
+
+export interface UpdateAgentPermissionsPayload {
+  roles?: string[];
+  allowed_tools?: string[];
+  rate_limits?: Record<string, number>;
+  token_budget?: Record<string, number>;
+  reason: string;
+}
+
+export interface RepinToolManifestPayload {
+  expected_current_sha256: string;
+  new_manifest_sha256: string;
+  reason: string;
+}
+

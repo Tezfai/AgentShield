@@ -125,6 +125,13 @@ class GovernedMCPTool(BaseTool[MCPInvokeInput, MCPInvokeOutput]):
         """Return the admin-pinned SHA-256 digest of the MCP server tool manifest."""
         return self._pinned_manifest_sha256
 
+    def update_pinned_manifest(self, new_sha256: str) -> None:
+        """Explicitly update the runtime manifest pin after security_admin approval."""
+        normalized = new_sha256.strip().lower()
+        if len(normalized) != 64 or any(ch not in "0123456789abcdef" for ch in normalized):
+            raise ValueError("Manifest SHA-256 pin must be a 64-character lowercase hex digest")
+        self._pinned_manifest_sha256 = normalized
+
     def input_schema(self) -> dict[str, Any]:
         return {
             "type": "object",

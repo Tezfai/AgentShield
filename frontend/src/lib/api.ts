@@ -139,10 +139,31 @@ export const controlPlaneApi = {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
+  containAgent: (agentId: string, reason: string) =>
+    apiFetch<import("@/lib/types").AgentContainResponse>(`/agents/${agentId}/contain`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+  updateAgentPermissions: (
+    agentId: string,
+    payload: import("@/lib/types").UpdateAgentPermissionsPayload,
+  ) =>
+    apiFetch<AgentRecord>(`/agents/${agentId}/permissions`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
   updateToolEnabled: (toolId: string, enabled: boolean) =>
     apiFetch<ToolRecord>(`/tools/${toolId}/enabled`, {
       method: "PATCH",
       body: JSON.stringify({ enabled }),
+    }),
+  repinToolManifest: (
+    toolId: string,
+    payload: import("@/lib/types").RepinToolManifestPayload,
+  ) =>
+    apiFetch<ToolRecord>(`/tools/${toolId}/repin`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   listIncidents: (params?: { severity?: string; event_type?: string; limit?: number }) => {
     const search = new URLSearchParams();
@@ -172,6 +193,7 @@ export const controlPlaneApi = {
     if (params.tool_name) search.set("tool_name", params.tool_name);
     return `${BASE}/audit/export?${search.toString()}`;
   },
+  auditProofBundleUrl: () => `${BASE}/audit/proof-bundle`,
   getSession: async (): Promise<import("@/lib/types").AdminSessionResponse> => {
     const res = await fetch("/api/auth/session", { cache: "no-store" });
     if (!res.ok) return { authenticated: false, principal: null };

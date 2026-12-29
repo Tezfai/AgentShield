@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, RefreshCw, ShieldAlert } from "lucide-react";
 import { controlPlaneApi, ControlPlaneApiError } from "@/lib/api";
-import type { IncidentsSummaryResponse } from "@/lib/types";
+import type { AgentContainResponse, IncidentsSummaryResponse } from "@/lib/types";
 import { DecisionBadge, formatTimestamp } from "@/components/Badges";
 
 const SEVERITY_TABS = ["ALL", "critical", "high", "medium"] as const;
@@ -12,6 +12,9 @@ export default function IncidentsPage() {
   const [data, setData] = useState<IncidentsSummaryResponse | null>(null);
   const [severityFilter, setSeverityFilter] = useState<string>("ALL");
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [containReason, setContainReason] = useState("");
+  const [containingAgentId, setContainingAgentId] = useState<string | null>(null);
+  const [containmentResult, setContainmentResult] = useState<AgentContainResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,6 +42,31 @@ export default function IncidentsPage() {
     },
     [fetchIncidents],
   );
+
+  const handleContainAgent = async (agentId: string) => {
+    const trimmed = containReason.trim();
+    if (trimmed.length < 5) {
+      setError("Enter a SOC containment reason (at least 5 characters).");
+      return;
+    }
+    setContainingAgentId(agentId);
+    setError(null);
+    setContainmentResult(null);
+    try {
+      const res = await controlPlaneApi.containAgent(agentId, trimmed);
+      setContainmentResult(res);
+      setContainReason("");
+      await refresh(severityFilter);
+    } catch (err: unknown) {
+      setError(
+        err instanceof ControlPlaneApiError
+          ? `${err.errorCode}: ${err.message}`
+          : "Failed to execute SOC emergency containment.",
+      );
+    } finally {
+      setContainingAgentId(null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -78,7 +106,7 @@ export default function IncidentsPage() {
           <p className="text-sm text-slate-600 mt-1">
             Aggregated security violations from the append-only audit ledger — including blocked
             SSRF pivots, MCP rug-pull mutations, SQL AST violations, taint blocks, failed auth, and
-            HITL revalidation denials.
+            HITL revalidation denials, with one-click SOC emergency containment.
           </p>
         </div>
         <button
@@ -99,6 +127,19 @@ export default function IncidentsPage() {
           className="bg-red-50 border border-red-200 text-red-800 px-4 py-3 rounded-md text-sm font-mono"
         >
           {error}
+        </div>
+      )}
+
+      {containmentResult && (
+        <div className="bg-red-50 border border-red-300 text-red-950 px-4 py-3 rounded-md text-xs font-mono space-y-1">
+          <div className="font-semibold">
+            SOC Emergency Containment Executed on {containmentResult.agent.name}
+          </div>
+          <div>
+            Status: suspended &bull; Revoked API Keys: {containmentResult.revoked_keys_count} &bull;
+            Auto-Rejected HITL Approvals: {containmentResult.rejected_approvals_count} &bull;
+            trace_id: {containmentResult.trace_id}
+          </div>
         </div>
       )}
 
@@ -242,6 +283,32 @@ export default function IncidentsPage() {
                               <div>actor: {item.actor_id ?? "unauth"} &bull; tool: {item.tool_name ?? "—"}</div>
                               <div>rules: {item.matched_rule_ids.join(", ") || "—"}</div>
                             </div>
+                            {item.agent_id && (
+                              <div className="bg-red-50 border border-red-200 rounded p-2.5 space-y-2">
+                                <div className="font-semibold text-red-900">
+                                  SOC Emergency Containment (Suspend + Revoke All Keys + Reject Pending HITL)
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                  <input
+                                    type="text"
+                                    value={containReason}
+                                    onChange={(e) => setContainReason(e.target.value)}
+                                    placeholder="Containment reason (min 5 chars)..."
+                                    className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs font-sans bg-white border border-red-300 rounded"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={containingAgentId === item.agent_id}
+                                    onClick={() => void handleContainAgent(item.agent_id!)}
+                                    className="px-3 py-1.5 text-xs font-sans font-medium bg-red-700 text-white rounded hover:bg-red-800 disabled:opacity-50"
+                                  >
+                                    {containingAgentId === item.agent_id
+                                      ? "Containing..."
+                                      : "Contain Agent"}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
                             <pre className="bg-slate-950 text-slate-100 rounded p-3 overflow-x-auto">
                               {JSON.stringify(item.redacted_payload, null, 2)}
                             </pre>

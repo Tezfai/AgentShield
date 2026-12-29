@@ -16,8 +16,15 @@ const EVENT_TYPES = [
   "SSRF_BLOCKED",
   "SQL_VALIDATION_DENIED",
   "MCP_MANIFEST_MISMATCH",
+  "TOOL_MANIFEST_REPINNED",
   "QUOTA_EXCEEDED",
   "RUN_HIJACK_DENIED",
+  "DELEGATION_ISSUED",
+  "DELEGATION_DENIED",
+  "AGENT_CIRCUIT_BREAKER_TRIPPED",
+  "AGENT_EMERGENCY_CONTAINED",
+  "QUARANTINE_RELEASED",
+  "AGENT_PERMISSIONS_UPDATED",
   "APPROVAL_PENDING",
   "APPROVAL_GRANTED",
   "APPROVAL_EXECUTED",
@@ -136,6 +143,7 @@ export default function AuditPage() {
     event_type: eventType || undefined,
     tool_name: toolName.trim() || undefined,
   });
+  const proofBundleHref = controlPlaneApi.auditProofBundleUrl();
 
   return (
     <div className="space-y-6">
@@ -146,7 +154,7 @@ export default function AuditPage() {
           </h1>
           <p className="text-sm text-slate-600 mt-1">
             Append-only PostgreSQL event ledger with pre-persistence secret redaction, sequential
-            SHA-256 hash chaining, signed checkpoints, and compliance export.
+            SHA-256 hash chaining, signed checkpoints, and offline-verifiable WORM proof bundles.
           </p>
         </div>
 
@@ -166,6 +174,15 @@ export default function AuditPage() {
           >
             <Download className="w-3.5 h-3.5" />
             Export JSON
+          </a>
+          <a
+            id="btn-download-proof-bundle"
+            href={proofBundleHref}
+            download="agentshield-audit-proof-bundle.json"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-md hover:bg-indigo-100"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Proof Bundle (Offline)
           </a>
           <button
             id="btn-create-checkpoint"

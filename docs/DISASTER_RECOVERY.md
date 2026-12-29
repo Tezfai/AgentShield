@@ -24,7 +24,14 @@ This runbook defines repeatable operational procedures for backing up, restoring
   curl -sf -X POST http://127.0.0.1:8000/api/v1/audit/checkpoints \
     -H "Authorization: Bearer <SECURITY_ADMIN_JWT>"
   ```
-- Export the resulting `audit_checkpoints` signature (`through_seq_id`, `chain_head_hash`, `signature_hmac`, `key_id`) to independent append-only/WORM storage (e.g., S3 Object Lock or offline signed archive) so even a full PostgreSQL compromise is detectable.
+- Export the self-contained cryptographic proof bundle (all pre-redacted `audit_logs`, `audit_checkpoints`, and RFC 8785 `bundle_sha256`) to independent append-only/WORM storage (e.g., S3 Object Lock or offline archive):
+  ```bash
+  curl -sf http://127.0.0.1:8000/api/v1/audit/proof-bundle \
+    -H "Authorization: Bearer <VIEWER_OR_ADMIN_JWT>" \
+    -o ./backups/audit-proof-bundle.json
+  AUDIT_SIGNING_KEY="<KEY>" uv --directory backend run python -m agentshield.audit.verifier \
+    ../backups/audit-proof-bundle.json
+  ```
 
 ### Running the Backup Script
 ```bash
@@ -72,7 +79,7 @@ To test into an isolated staging database (`agentshield_test`) or recover `agent
    curl -sf http://127.0.0.1:8000/api/v1/audit/verify \
      -H "Authorization: Bearer <VIEWER_OR_ADMIN_JWT>"
    ```
-   Confirm `valid == true`, `checkpoints_valid == true`, and compare `head_hash` against your externally archived `audit_checkpoints` record.
+   Confirm `valid == true`, `checkpoints_valid == true`, and compare `head_hash` against your externally archived `audit_checkpoints` / WORM proof bundle.
 
 ---
 
@@ -96,16 +103,15 @@ To test into an isolated staging database (`agentshield_test`) or recover `agent
 ## 5. Security Incident Containment Playbooks
 
 ### Playbook A: Compromised Agent API Key
-1. **Immediate Containment:** Suspend the agent (`PATCH /api/v1/agents/{id}/status` -> `{"status":"suspended"}`) and revoke all active keys (`POST /api/v1/agents/{id}/keys/{key_id}/revoke`).
-2. **Invalidate In-Flight Approvals:** Reject any `PENDING` approvals for that agent on `/approvals` (note: pre-execution revalidation already fails closed with `RULE_APPROVAL_AGENT_INACTIVE` / `RULE_APPROVAL_AGENT_KEY_REVOKED`).
-3. **Forensics:** Filter `/audit` and `/incidents` by `agent_id` and `key_prefix`; export verified JSON/CSV compliance bundle (`/api/v1/audit/export`) and inspect correlated Jaeger spans by `agentshield.trace_id`.
+1. **Immediate Atomic Containment:** Execute `POST /api/v1/agents/{id}/contain` with an incident justification (or click **Contain** directly on `/incidents` or `/agents`). In a single PostgreSQL transaction, this suspends the agent (immediately invalidating active multi-agent delegations), revokes all active API keys, auto-rejects all `PENDING`/`APPROVED` HITL requests, logs `AGENT_EMERGENCY_CONTAINED`, and dispatches a critical security alert.
+2. **Forensics & Recovery:** Filter `/audit` and `/incidents` by `agent_id` and `key_prefix`; export an offline-verifiable proof bundle (`/api/v1/audit/proof-bundle`) and inspect correlated Jaeger spans by `agentshield.trace_id`. Once remediated, narrow permissions via `PATCH /api/v1/agents/{id}/permissions`, issue a new key, and release quarantine via `POST /api/v1/agents/{id}/quarantine/release`.
 
 ### Playbook B: Misconfigured or Overly Permissive Policy Activated
 1. **Immediate Rollback:** On `/policies` (or `POST /api/v1/policies/{prior_version_id}/activate`), atomically reactivate the last known-good immutable `policy_version`.
 2. **Blast-Radius Audit:** Query `audit_logs` for every `TOOL_ALLOWED` event evaluated under the faulty `policy_version_id`. Note that any `PENDING` approvals created under the old policy version automatically fail pre-execution revalidation (`RULE_APPROVAL_POLICY_VERSION_DRIFT`).
 
 ### Playbook C: Suspected Audit Log Tampering
-1. Run `GET /api/v1/audit/verify` and record `first_broken_seq_id` and `reason`.
+1. Run `GET /api/v1/audit/verify` and record `first_broken_seq_id` and `reason`, and run offline verification (`python -m agentshield.audit.verifier`) against externally archived WORM proof bundles.
 2. Compare PostgreSQL `audit_checkpoints` against externally archived WORM checkpoint signatures.
 3. Revoke database superuser credentials, rotate `AUDIT_SIGNING_KEY` + `AGENT_KEY_PEPPER` + `JWT_SIGNING_SECRET`, preserve forensic disk/DB snapshots, and restore from the last verified clean backup.
 

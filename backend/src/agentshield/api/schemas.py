@@ -198,6 +198,41 @@ class QuarantineReleaseRequest(BaseModel):
     reason: str = Field(min_length=5, max_length=500)
 
 
+class AgentContainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class AgentContainResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent: AgentResponse
+    previous_status: str
+    revoked_keys_count: int
+    rejected_approvals_count: int
+    reason: str
+    trace_id: str
+
+
+class UpdateAgentPermissionsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    roles: list[str] | None = Field(default=None, max_length=32)
+    allowed_tools: list[str] | None = Field(default=None, max_length=64)
+    rate_limits: dict[str, int] | None = None
+    token_budget: dict[str, int] | None = None
+    reason: str = Field(min_length=5, max_length=500)
+
+
+class RepinToolManifestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_current_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    new_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reason: str = Field(min_length=5, max_length=500)
+
+
 class PolicySimulateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

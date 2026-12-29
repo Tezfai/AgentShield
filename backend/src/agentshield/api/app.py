@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -31,6 +33,8 @@ from agentshield.api.schemas import (
     AdminPrincipalResponse,
     AdminTokenResponse,
     AdminUserResponse,
+    AgentContainRequest,
+    AgentContainResponse,
     AgentKeySummary,
     AgentResponse,
     ApprovalResponse,
@@ -50,9 +54,11 @@ from agentshield.api.schemas import (
     PolicySimulateResponse,
     PolicyVersionResponse,
     QuarantineReleaseRequest,
+    RepinToolManifestRequest,
     RotateAgentKeyRequest,
     RotateAgentKeyResponse,
     ToolResponse,
+    UpdateAgentPermissionsRequest,
     UpdateAgentStatusRequest,
     UpdateToolEnabledRequest,
 )
@@ -95,7 +101,7 @@ from agentshield.gateway.service import (
     GatewayInvokeResponse,
     GatewayService,
 )
-from agentshield.notifications.dispatcher import NotificationDispatcher
+from agentshield.notifications.dispatcher import NotificationDispatcher, SecurityAlertEvent
 from agentshield.policy.interface import (
     AgentPolicySubject,
     DelegationPolicyContext,
@@ -116,7 +122,10 @@ from agentshield.sandbox.docker_executor import DockerSandboxExecutor
 from agentshield.sandbox.egress_proxy import SafeEgressProxy
 from agentshield.telemetry.tracing import TelemetryManager
 from agentshield.tools.builtin import create_default_tool_registry
+from agentshield.tools.mcp_adapter import GovernedMCPTool
 from agentshield.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 
 def _to_agent_response(agent: Agent) -> AgentResponse:
@@ -1012,6 +1021,203 @@ def create_app(
         return _to_agent_response(agent)
 
     @application.post(
+        "/api/v1/agents/{agent_id}/contain",
+        response_model=AgentContainResponse,
+        tags=["agents"],
+    )
+    async def contain_agent(
+        agent_id: uuid.UUID,
+        payload: AgentContainRequest,
+        session: SessionDep,
+        principal: SecurityAdminDep,
+    ) -> AgentContainResponse:
+        """Atomic SOC emergency containment: suspend, revoke all keys, reject pending approvals."""
+        res = await session.execute(
+            select(Agent).options(selectinload(Agent.keys)).where(Agent.id == agent_id)
+        )
+        agent = res.scalar_one_or_none()
+        if agent is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+        now = datetime.now(UTC)
+        trace_id = uuid.uuid4().hex
+        reason = payload.reason.strip()
+        previous_status = agent.status
+
+        agent.status = "suspended"
+
+        revoked_keys_count = 0
+        for key_row in agent.keys:
+            if key_row.revoked_at is None:
+                key_row.revoked_at = now
+                revoked_keys_count += 1
+
+        approvals_res = await session.execute(
+            select(Approval).where(
+                Approval.agent_id == agent.id,
+                Approval.status.in_(("PENDING", "APPROVED")),
+            )
+        )
+        pending_approvals = list(approvals_res.scalars().all())
+        rejected_approvals_count = 0
+        for approval_row in pending_approvals:
+            approval_row.status = "REJECTED"
+            approval_row.decided_by = principal.actor_id
+            approval_row.decided_by_email = principal.email
+            approval_row.decided_at = now
+            approval_row.decision_note = f"Auto-rejected by SOC emergency containment: {reason}"
+            rejected_approvals_count += 1
+
+        await session.flush()
+        details: dict[str, Any] = {
+            "agent_name": agent.name,
+            "previous_status": previous_status,
+            "new_status": "suspended",
+            "revoked_keys_count": revoked_keys_count,
+            "rejected_approvals_count": rejected_approvals_count,
+            "reason": reason,
+        }
+        await audit_service.append_event(
+            session,
+            trace_id=trace_id,
+            event_type="AGENT_EMERGENCY_CONTAINED",
+            decision="DENY",
+            outcome="CONTAINED",
+            agent_id=agent.id,
+            actor_id=principal.actor_id,
+            matched_rule_ids=["RBAC_SECURITY_ADMIN", "RULE_EMERGENCY_AGENT_CONTAINMENT"],
+            payload=details,
+        )
+        await session.commit()
+
+        # Best-effort redacted security alert dispatch (never rolls back containment)
+        try:
+            await resolved_notifier.dispatch_security_alert(
+                SecurityAlertEvent(
+                    event_type="AGENT_EMERGENCY_CONTAINED",
+                    severity="critical",
+                    trace_id=trace_id,
+                    agent_id=str(agent.id),
+                    agent_name=agent.name,
+                    matched_rule_ids=["RBAC_SECURITY_ADMIN", "RULE_EMERGENCY_AGENT_CONTAINMENT"],
+                    summary=(
+                        f"SOC emergency containment executed on '{agent.name}': suspended, "
+                        f"{revoked_keys_count} key(s) revoked, "
+                        f"{rejected_approvals_count} approval(s) rejected"
+                    ),
+                    details=details,
+                    triggered_at=now,
+                    incidents_url=resolved_notifier.build_incidents_url(),
+                )
+            )
+        except Exception as exc:
+            logger.warning("Emergency containment security alert failed (%s)", type(exc).__name__)
+
+        return AgentContainResponse(
+            agent=_to_agent_response(agent),
+            previous_status=previous_status,
+            revoked_keys_count=revoked_keys_count,
+            rejected_approvals_count=rejected_approvals_count,
+            reason=reason,
+            trace_id=trace_id,
+        )
+
+    @application.patch(
+        "/api/v1/agents/{agent_id}/permissions",
+        response_model=AgentResponse,
+        tags=["agents"],
+    )
+    async def update_agent_permissions(
+        agent_id: uuid.UUID,
+        payload: UpdateAgentPermissionsRequest,
+        session: SessionDep,
+        principal: SecurityAdminDep,
+    ) -> AgentResponse:
+        """Update an agent's least-privilege roles, tool allowlist, and rate/token quotas."""
+        if (
+            payload.roles is None
+            and payload.allowed_tools is None
+            and payload.rate_limits is None
+            and payload.token_budget is None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Provide at least one governance field to update",
+            )
+
+        res = await session.execute(
+            select(Agent).options(selectinload(Agent.keys)).where(Agent.id == agent_id)
+        )
+        agent = res.scalar_one_or_none()
+        if agent is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+        if payload.allowed_tools is not None:
+            tools_res = await session.execute(select(Tool.name))
+            known_tools = set(tools_res.scalars().all())
+            unknown = sorted({t for t in payload.allowed_tools if t not in known_tools})
+            if unknown:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"Unknown tool(s) in allowed_tools: {', '.join(unknown)}",
+                )
+
+        for field_name, mapping in (
+            ("rate_limits", payload.rate_limits),
+            ("token_budget", payload.token_budget),
+        ):
+            if mapping is not None:
+                for k, v in mapping.items():
+                    if v <= 0:
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            detail=f"{field_name}.{k} must be a positive integer",
+                        )
+
+        before_state = {
+            "roles": list(agent.roles),
+            "allowed_tools": list(agent.allowed_tools),
+            "rate_limits": dict(agent.rate_limits),
+            "token_budget": dict(agent.token_budget),
+        }
+
+        if payload.roles is not None:
+            agent.roles = sorted({r.strip() for r in payload.roles if r.strip()})
+        if payload.allowed_tools is not None:
+            agent.allowed_tools = sorted({t.strip() for t in payload.allowed_tools if t.strip()})
+        if payload.rate_limits is not None:
+            agent.rate_limits = dict(payload.rate_limits)
+        if payload.token_budget is not None:
+            agent.token_budget = dict(payload.token_budget)
+
+        after_state = {
+            "roles": list(agent.roles),
+            "allowed_tools": list(agent.allowed_tools),
+            "rate_limits": dict(agent.rate_limits),
+            "token_budget": dict(agent.token_budget),
+        }
+
+        await session.flush()
+        await audit_service.append_event(
+            session,
+            trace_id=uuid.uuid4().hex,
+            event_type="AGENT_PERMISSIONS_UPDATED",
+            decision="ALLOW",
+            outcome="SUCCESS",
+            agent_id=agent.id,
+            actor_id=principal.actor_id,
+            matched_rule_ids=["RBAC_SECURITY_ADMIN", "RULE_LEAST_PRIVILEGE_UPDATED"],
+            payload={
+                "agent_name": agent.name,
+                "reason": payload.reason.strip(),
+                "before": before_state,
+                "after": after_state,
+            },
+        )
+        await session.commit()
+        return _to_agent_response(agent)
+
+    @application.post(
         "/api/v1/agents/{agent_id}/keys/{key_id}/revoke",
         response_model=AgentKeySummary,
         tags=["agents"],
@@ -1108,6 +1314,72 @@ def create_app(
             tool_name=tool_row.name,
             matched_rule_ids=["RBAC_SECURITY_ADMIN"],
             payload={"previous_enabled": previous, "new_enabled": payload.enabled},
+        )
+        await session.commit()
+        return ToolResponse(
+            id=tool_row.id,
+            name=tool_row.name,
+            version=tool_row.version,
+            description=tool_row.description,
+            transport=tool_row.transport,
+            risk_tier=tool_row.risk_tier,
+            side_effect_type=tool_row.side_effect_type,
+            sandbox_profile=tool_row.sandbox_profile,
+            manifest_sha256=tool_row.manifest_sha256,
+            enabled=tool_row.enabled,
+            input_schema=dict(tool_row.input_schema),
+            output_schema=dict(tool_row.output_schema),
+        )
+
+    @application.post(
+        "/api/v1/tools/{tool_id}/repin",
+        response_model=ToolResponse,
+        tags=["tools"],
+    )
+    async def repin_tool_manifest(
+        tool_id: uuid.UUID,
+        payload: RepinToolManifestRequest,
+        session: SessionDep,
+        principal: SecurityAdminDep,
+    ) -> ToolResponse:
+        """Explicitly approve and re-pin a tool manifest SHA-256 with optimistic concurrency."""
+        res = await session.execute(select(Tool).where(Tool.id == tool_id))
+        tool_row = res.scalar_one_or_none()
+        if tool_row is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool not found")
+
+        if not hmac.compare_digest(tool_row.manifest_sha256, payload.expected_current_sha256):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Current tool manifest SHA-256 does not match expected_current_sha256",
+            )
+
+        previous_sha256 = tool_row.manifest_sha256
+        tool_row.manifest_sha256 = payload.new_manifest_sha256
+
+        runtime_pin_synced = False
+        runtime_tool = resolved_registry.get(tool_row.name)
+        if isinstance(runtime_tool, GovernedMCPTool):
+            runtime_tool.update_pinned_manifest(payload.new_manifest_sha256)
+            runtime_pin_synced = True
+
+        await session.flush()
+        await audit_service.append_event(
+            session,
+            trace_id=uuid.uuid4().hex,
+            event_type="TOOL_MANIFEST_REPINNED",
+            decision="ALLOW",
+            outcome="SUCCESS",
+            actor_id=principal.actor_id,
+            tool_name=tool_row.name,
+            matched_rule_ids=["RBAC_SECURITY_ADMIN", "RULE_TOOL_MANIFEST_REPINNED"],
+            payload={
+                "tool_id": str(tool_row.id),
+                "previous_manifest_sha256": previous_sha256,
+                "new_manifest_sha256": payload.new_manifest_sha256,
+                "runtime_pin_synced": runtime_pin_synced,
+                "reason": payload.reason.strip(),
+            },
         )
         await session.commit()
         return ToolResponse(
