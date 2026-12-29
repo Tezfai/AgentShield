@@ -21,6 +21,8 @@ DECISIONS.md
 INTEGRATIONS.md
 ROADMAP.md
 BENCHMARK_PLAN.md
+INTERNAL_BUILD_LOG.md
+/docs/internal/
 *.private.md
 
 # ------------------------------------------------------------------------------
@@ -115,6 +117,8 @@ logs/
 /benchmarks/reports/
 /benchmarks/results/*
 !/benchmarks/results/.gitkeep
+!/benchmarks/results/published/
+!/benchmarks/results/published/**
 
 # ------------------------------------------------------------------------------
 # Python & test tooling

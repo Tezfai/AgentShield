@@ -9,7 +9,7 @@
 
 ## Project Status
 
-**Current Milestone:** **Phase 7 Complete — OpenTelemetry Distributed Tracing with Mandatory Span Redaction Processor, Local Jaeger Export, OWASP Security Hardening, GitHub Actions CI Security Gates & Disaster Recovery Runbook.**
+**Current Milestone:** **All 8 Phases Complete — Full Enterprise AI Agent Security Control Plane, 11-View Console, OpenTelemetry/Jaeger Observability, CI Security Gates, Disaster Recovery Runbook, and Reproducible M1–M4 Security & Latency Benchmarks.**
 
 - **Control Plane & Persistence:** FastAPI async API, PostgreSQL 16 (`infra/docker-compose.yml`) with separate migration (`agentshield_migrator`), restricted runtime (`agentshield_app`), and read-only SQL (`agentshield_readonly`) roles, Alembic migrations (`0001`–`0006`, including append-only `benchmark_runs`), strict Pydantic v2 validation, RFC 8785 JSON canonicalizer, and pre-persistence `RedactionPipeline`.
 - **Agent Identity, Admin RBAC & Key Lifecycle:** Rotatable, expirable, revocable 256-bit peppered HMAC-SHA256 agent keys (`agent_keys`), `X-Agent-ID` spoofing defense, salted `scrypt` + HS256 local JWT & pluggable Auth0 OIDC RS256 JWKS admin auth with 4-role RBAC (`viewer`, `operator`, `approver`, `security_admin`), and OpenAI Agents SDK sample harness (`MathBot`).
@@ -17,9 +17,9 @@
 - **Sandbox Isolation, Credential Broker, SSRF Egress, SQL AST & Governed MCP:** Ephemeral hardened Docker tool runner (`sandboxes/python-runner/`, `--network=none`, `--read-only`, `--cap-drop=ALL`, non-root UID `65532`, `--pids-limit`, CPU/RAM caps, SIGKILL timeout + guaranteed removal), Control-Plane `CredentialBroker` with automatic secret redaction, `SafeEgressProxy` (default-deny host allowlist, post-DNS IPv4/IPv6/mapped-IP blocklist, IP pinning + SNI, redirect hop re-validation), `sqlglot` AST-validated read-only SQL tool (`QuerySyntheticFinanceSQL`), and official MCP SDK adapter (`GovernedMCPTool`) with runtime RFC 8785 SHA-256 manifest pinning against rug-pull mutations + tool kill-switch.
 - **Cryptographically Bound HITL Approvals & Notifications:** Server-side `approvals` state machine (`202 Accepted` pause, agent-scoped polling, RFC 8785 `binding_sha256`, TTL expiry `410`, separation of duties `403`, atomic SQL single-use `APPROVED -> EXECUTING` lock `409`, mandatory pre-execution revalidation of binding/agent/keys/tool/OPA policy) plus `NotificationDispatcher` (mock, Resend email linking strictly to authenticated UI, and SSRF-guarded HMAC-SHA256 signed webhooks).
 - **Tamper-Evident Auditing & Compliance Export:** Append-only `audit_logs` and HMAC-SHA256 signed `audit_checkpoints` enforced by both PostgreSQL role revocation (`REVOKE UPDATE, DELETE`) and immutability triggers, advisory-locked SHA-256 hash chain, `/api/v1/audit/verify`, and formula-neutralized CSV/JSON compliance export (`/api/v1/audit/export`).
-- **Complete 11-View Enterprise Frontend Console:** Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS 4 console covering Overview, Live Activity & Execution Traces (non-buffering SSE), Approval Queue, Security Incidents, Agents & Keys (key rotation + suspend/activate), Tool Registry (kill-switch), Policies & Simulator (with interactive Rego Diff Viewer), Audit History (with checkpoint signing & CSV/JSON export), Benchmarks UI, System Configuration (secret-zero live posture), and Operator Sign-In (`/login`) storing signed JWTs strictly in `HttpOnly; SameSite=Lax` cookies with strict CSP and HTTP security headers.
+- **Complete 11-View Enterprise Frontend Console:** Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS 4 console covering Overview, Live Activity & Execution Traces (non-buffering SSE), Approval Queue, Security Incidents, Agents & Keys (key rotation + suspend/activate), Tool Registry (kill-switch), Policies & Simulator (with interactive Rego Diff Viewer), Audit History (with checkpoint signing & CSV/JSON export), Benchmarks UI (structured M1–M4 comparison table backed by `benchmark_runs`), System Configuration (secret-zero live posture), and Operator Sign-In (`/login`) storing signed JWTs strictly in `HttpOnly; SameSite=Lax` cookies with strict CSP and HTTP security headers.
 - **OpenTelemetry, CI Gates & Disaster Recovery:** Hardened local Jaeger (`jaegertracing/all-in-one:1.63.0`), `TelemetryManager` with non-disableable `RedactingSpanProcessor` + `RedactingSpanExporter` and loopback-only zero-exfiltration defaults, 5-job GitHub Actions CI workflow (`.github/workflows/ci.yml`), and verified PostgreSQL backup/restore scripts + [`docs/DISASTER_RECOVERY.md`](docs/DISASTER_RECOVERY.md).
-- **Upcoming:** Reproducible synthetic enterprise + AgentDojo security and latency benchmarks comparing M1–M4 defense tiers (Phase 8).
+- **Reproducible Security & Latency Benchmarks:** Synthetic Enterprise Suite (`dev` 12 scenarios + frozen `held_out` 16 scenarios) and AgentDojo-aligned Workspace/Banking suite (`held_out` 6 tasks) evaluated across M1–M4 against the live stack, with immutable `manifest.json` + `cases.jsonl` artifacts archived under [`benchmarks/results/published/`](benchmarks/results/published/) and automatically cross-verified in CI. See [`BENCHMARK.md`](BENCHMARK.md) for measured results, decomposed latencies, and candid residual-risk boundaries.
 
 ---
 
@@ -87,6 +87,11 @@ uv run uvicorn agentshield.api.app:app --host 127.0.0.1 --port 8000
 cd ../frontend && npm ci
 npx tsc --noEmit && npm run lint && npm run build && npm audit --audit-level=moderate
 npm run dev
+
+# 8. Reproduce M1-M4 held-out security & latency benchmarks (persisting summary to /benchmarks UI)
+cd .. && uv --directory backend run python -m agentshield.benchmarks.cli \
+  --suite-file ../benchmarks/scenarios/held_out/synthetic_enterprise_held_out.json \
+  --modes M1 M2 M3 M4 --output-dir ../benchmarks/results/raw_run --persist-db
 ```
 
 For custom secrets or live LLM credentials, copy `.env.example` to `.env` (gitignored — never commit `.env`). Local tests run deterministically with `LLM_PROVIDER=mock` and zero external API spend.

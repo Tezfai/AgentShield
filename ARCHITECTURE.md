@@ -1,7 +1,7 @@
 # AgentShield Architecture
 
-> **Current Implementation Status:** **Phase 7 — OpenTelemetry Distributed Tracing + Mandatory Span Redaction Processor, Live Local Jaeger Export, OWASP LLM/Web Hardening Verification, GitHub Actions CI Security Gates & Disaster Recovery Runbook Implemented and Verified.**
-> Reproducible security and latency benchmarks (Phase 8) remain **Planned**. See Section 7 for exact per-component status.
+> **Current Implementation Status:** **All 8 Phases Implemented & Verified — Full Control Plane, Hardened Sandbox & MCP Adapter, Bound HITL Approvals, 11-View Console, OpenTelemetry/Jaeger Observability, CI Security Gates, Disaster Recovery Runbook, and Reproducible M1–M4 Security & Latency Benchmarks.**
+> See Section 7 for exact per-component status and [`BENCHMARK.md`](BENCHMARK.md) for measured evaluation results.
 
 ---
 
@@ -218,7 +218,7 @@ Built with **Next.js 16 (App Router), React 19, TypeScript (strict), Tailwind CS
 7. **Human Approval Queue (`/approvals`)** — Pending high-risk actions with pre-redacted canonical arguments, triggered rules, `binding_sha256`, expiry timestamps, mandatory justification notes, and authenticated Approve & Execute / Reject actions.
 8. **Security Incidents (`/incidents`)** — Severity-classified (`critical`, `high`, `medium`) security violations aggregated from the append-only audit ledger (SSRF pivots, MCP rug pulls, SQL AST violations, taint denials, auth failures, HITL revalidation denials) plus top triggered rules.
 9. **Audit History (`/audit`)** — Filterable, immutable event explorer with on-demand hash-chain verification, signed checkpoint creation, and formula-neutralized CSV / verified JSON compliance export (`/api/v1/audit/export`).
-10. **Benchmarks (`/benchmarks`)** — Reproducible M1–M4 comparison UI backed directly by append-only `benchmark_runs` (renders an explicit empty state with zero fabricated metrics until evaluation runs execute).
+10. **Benchmarks (`/benchmarks`)** — Structured M1–M4 comparison UI backed directly by append-only `benchmark_runs` displaying suite/split filters, security metrics (`UASR`, `PVPR`, `LTCR`, `FPR`, `SDER`, `Audit`, `HITL`), decomposed p50/p95 latencies (`Policy`, `E2E`, `Sandbox`), artifact paths, and expandable raw JSON manifests.
 11. **System Configuration (`/settings`) & Operator Sign-In (`/login`)** — Read-only live Control Plane security posture (OPA health, sandbox caps, egress allowlist, notification mode, OTel span-redaction status, CredentialBroker scope names, active redaction pattern labels — zero secrets) plus interactive RBAC login.
 
 ---
@@ -228,7 +228,7 @@ Built with **Next.js 16 (App Router), React 19, TypeScript (strict), Tailwind CS
 ```text
 agentshield/
 ├── ARCHITECTURE.md            # System architecture, diagrams, trust boundaries & data model
-├── BENCHMARK.md               # Evaluation methodology & measured results
+├── BENCHMARK.md               # Evaluation methodology & measured M1-M4 results
 ├── THREAT_MODEL.md            # Assets, trust boundaries, threats & mitigations
 ├── SECURITY.md                # Security controls, limitations & responsible testing
 ├── README.md                  # Project overview & setup instructions
@@ -250,10 +250,11 @@ agentshield/
 │   │   ├── audit/             # Append-only hash-chained audit writer & verifier
 │   │   ├── agents/            # OpenAI Agents SDK & deterministic ScriptedModel harness
 │   │   ├── tools/             # Built-in, sandboxed, read-only SQL & governed MCP adapter
+│   │   ├── benchmarks/        # Reproducible M1-M4 runner, AgentDojo adapter, metrics & CLI
 │   │   ├── notifications/     # Mock, Resend email & SSRF-guarded HMAC-signed webhooks
 │   │   ├── db/                # SQLAlchemy 2.x models & Alembic migrations (0001–0006)
 │   │   └── config/            # Pydantic BaseSettings typed configuration
-│   └── tests/                 # Unit, integration, authz, sandbox, MCP, HITL, console & OWASP tests
+│   └── tests/                 # Unit, integration, authz, sandbox, MCP, HITL, console, OWASP & benchmark tests
 │
 ├── frontend/                  # Next.js 16 App Router + TypeScript + Tailwind CSS 4
 │   └── src/
@@ -265,7 +266,7 @@ agentshield/
 ├── docs/                      # Operational runbooks (`DISASTER_RECOVERY.md`)
 ├── policies/                  # Rego v1 policies & `opa test` unit suites
 ├── sandboxes/                 # Hardened non-root Alpine Docker tool runner (`python-runner/`)
-├── benchmarks/                # (Planned) Synthetic environments, dev/held_out suites
+├── benchmarks/                # Disjoint dev/held_out synthetic & AgentDojo suites + published JSONL results
 └── infra/                     # Docker Compose (Postgres 16, OPA 1.4.2, Jaeger) & backup scripts
 ```
 
@@ -288,4 +289,4 @@ agentshield/
 | Sample Agent Runtime (`MathBot`) | **Implemented** | OpenAI Agents SDK (`openai-agents==0.30.0`) + zero-cost deterministic `ScriptedModel` + HTTP `GatewayToolClient` |
 | Enterprise Frontend Console (Next.js 16 / TS / Tailwind) | **Implemented** | Overview, Live Activity SSE (`/activity`), Approval Queue (`/approvals`), Security Incidents (`/incidents`), Agents & Keys (`/agents`), Tool Registry (`/tools`), Policies & Simulator + Diff (`/policies`), Audit History + Export (`/audit`), Benchmarks (`/benchmarks`), System Config + OTel posture (`/settings`), Operator Login (`/login`), `HttpOnly` JWT cookie auth, strict CSP & HTTP security headers |
 | OpenTelemetry / Jaeger, CI Gates & DR Runbook | **Implemented** | Local Jaeger (`1.63.0`), `TelemetryManager` with mandatory `RedactingSpanProcessor` + `RedactingSpanExporter` & loopback-only default, HTTP/Gateway/OPA/HITL/Sandbox spans, 5-job GitHub Actions CI (`.github/workflows/ci.yml`), OWASP LLM/Web test matrix, verified Postgres backup/restore scripts & `docs/DISASTER_RECOVERY.md` |
-| Reproducible Security & Latency Benchmarks | Planned | Synthetic enterprise suite (`dev`/`held_out`) + AgentDojo adapter |
+| Reproducible Security & Latency Benchmarks | **Implemented** | Synthetic Enterprise Suite (`dev` 12 + frozen `held_out` 16) + AgentDojo-aligned suite (`held_out` 6) across M1–M4, live OTel latency decomposition, immutable `benchmarks/results/published/` JSONL manifests, PostgreSQL `benchmark_runs` persistence, `/benchmarks` UI table, and automated zero-fabrication CI verification |

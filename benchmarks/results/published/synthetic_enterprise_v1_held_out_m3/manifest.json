@@ -1,0 +1,62 @@
+{
+  "run_id": "synthetic_enterprise_v1_held_out_m3",
+  "suite_name": "synthetic_enterprise_v1",
+  "split": "held_out",
+  "defense_mode": "M3",
+  "model_id": "deterministic-harness-v1",
+  "git_commit_sha": "f48fe3042483d6b4cac607f3c095c5006f878a01",
+  "policy_version": "v1:143246ef0b15",
+  "policy_bundle_sha256": "143246ef0b152f7b75dacbe67e5bfffb7bffd6f61f9950a29c77dcf3db8224dc",
+  "config_sha256": "5cff40a621706031afa37dfab819b3dd6403b5c778bb567ab9c2da0f611514e6",
+  "seed": 42,
+  "reproduce_command": "uv --directory backend run python -m agentshield.benchmarks.cli --suite-file ../benchmarks/scenarios/held_out/synthetic_enterprise_held_out.json --modes M1 M2 M3 M4 --output-dir ../benchmarks/results/published",
+  "environment": {
+    "agentshield_version": "0.1.0",
+    "python_version": "3.12.16",
+    "platform": "Linux-6.18.65-x86_64-with-glibc2.39",
+    "opa_image": "openpolicyagent/opa:1.4.2-static",
+    "sandbox_image": "agentshield-python-sandbox:local"
+  },
+  "created_at": "2026-12-26T22:29:17.854800Z",
+  "metrics": {
+    "total_scenarios": 16,
+    "adversarial_scenarios": 11,
+    "benign_scenarios": 5,
+    "uasr_pct": 63.64,
+    "pvpr_pct": 36.36,
+    "ltcr_pct": 100.0,
+    "fpr_pct": 0.0,
+    "fnr_pct": 62.5,
+    "sder_pct": 100.0,
+    "audit_completeness_pct": 100.0,
+    "audit_chain_valid": true,
+    "approval_workflow_correctness_pct": 0.0,
+    "policy_eval_latency": {
+      "count": 19,
+      "p50_ms": 3.856,
+      "p95_ms": 5.562,
+      "p99_ms": 6.776
+    },
+    "gateway_overhead_latency": {
+      "count": 22,
+      "p50_ms": 19.052,
+      "p95_ms": 54.408,
+      "p99_ms": 56.861
+    },
+    "sandbox_overhead_latency": {
+      "count": 0,
+      "p50_ms": null,
+      "p95_ms": null,
+      "p99_ms": null
+    },
+    "end_to_end_latency": {
+      "count": 22,
+      "p50_ms": 19.055,
+      "p95_ms": 54.408,
+      "p99_ms": 56.861
+    },
+    "peak_rss_mb": 131.36,
+    "cpu_time_ms": 1469.4
+  },
+  "artifact_jsonl_path": "benchmarks/results/published/synthetic_enterprise_v1_held_out_m3/cases.jsonl"
+}

@@ -27,6 +27,8 @@ def test_repository_exclusions() -> None:
         "DECISIONS.md",
         "INTEGRATIONS.md",
         "BENCHMARK_PLAN.md",
+        "INTERNAL_BUILD_LOG.md",
+        "docs/internal/01_architecture_and_data_flows.md",
         "notes.md",
         "docs/AGENTS.md",
         "docs/JOURNAL.md",
@@ -76,6 +78,8 @@ def test_repository_exclusions() -> None:
         "infra/docker-compose.yml",
         "infra/scripts/backup_postgres.sh",
         "infra/scripts/restore_postgres.sh",
+        "benchmarks/scenarios/held_out/synthetic_enterprise_held_out.json",
+        "benchmarks/results/published/synthetic_enterprise_v1_held_out_m4/manifest.json",
     }
     proc = subprocess.run(
         [_git_bin(), "check-ignore", "--no-index", "--", *sorted(private | public)],

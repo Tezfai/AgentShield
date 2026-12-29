@@ -1,7 +1,7 @@
 # AgentShield Security Controls, Limitations & Responsible Testing
 
-> **Current Implementation Status:** **Phase 7 Implemented & Verified.**
-> Phase 1–7 controls below are verified via automated tests, live Jaeger OTLP span-redaction verification, live PostgreSQL backup/restore-guard drills, live full-stack smoke tests, and GitHub Actions CI gates against live Docker ephemeral sandboxes, live OPA 1.4.2, PostgreSQL 16 (`agentshield_test`, restricted `agentshield_app` and `agentshield_readonly` roles), official MCP SDK sessions, cryptographically bound HITL approvals, and all 11 Next.js 16 Enterprise Console views. Phase 8 reproducible benchmarks remain **Planned**.
+> **Current Implementation Status:** **All 8 Phases Implemented & Verified.**
+> All controls below are verified via automated tests (`52/52` Pytest, `11/11` OPA Rego), live M1–M4 reproducible security and latency benchmarks ([`BENCHMARK.md`](BENCHMARK.md)), live Jaeger OTLP span-redaction verification, live PostgreSQL backup/restore-guard drills, live full-stack smoke tests, and GitHub Actions CI gates against live Docker ephemeral sandboxes, live OPA 1.4.2, PostgreSQL 16 (`agentshield_test`, restricted `agentshield_app` and `agentshield_readonly` roles), official MCP SDK sessions, cryptographically bound HITL approvals, and all 11 Next.js 16 Enterprise Console views.
 
 ---
 
