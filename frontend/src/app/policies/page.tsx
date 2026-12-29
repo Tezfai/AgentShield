@@ -58,6 +58,8 @@ export default function PoliciesPage() {
 
   // Policy Simulator State
   const [simAgentId, setSimAgentId] = useState("");
+  const [simParentAgentId, setSimParentAgentId] = useState("");
+  const [simDelegationDepth, setSimDelegationDepth] = useState(1);
   const [simToolName, setSimToolName] = useState("AddNumbers");
   const [simArgsJson, setSimArgsJson] = useState(DEFAULT_ARGS_BY_TOOL.AddNumbers);
   const [simTaints, setSimTaints] = useState<string[]>([]);
@@ -228,6 +230,8 @@ export default function PoliciesPage() {
         tool_name: simToolName,
         arguments: parsedArgs,
         session_taint_labels: simTaints,
+        delegation_parent_agent_id: simParentAgentId || null,
+        delegation_depth: simParentAgentId ? simDelegationDepth : 1,
         rego_source: simTarget === "editor" ? editorSource : null,
       });
       setSimResult(result);
@@ -456,6 +460,50 @@ export default function PoliciesPage() {
                     ))
                   )}
                 </select>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label
+                    htmlFor="sim-parent-agent"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Delegated By Parent (Optional Attenuation)
+                  </label>
+                  <select
+                    id="sim-parent-agent"
+                    value={simParentAgentId}
+                    onChange={(e) => setSimParentAgentId(e.target.value)}
+                    className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">None (Direct Invocation)</option>
+                    {agents
+                      .filter((a) => a.id !== simAgentId)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.allowed_tools.length} tools)
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="sim-delegation-depth"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Hop Depth
+                  </label>
+                  <input
+                    id="sim-delegation-depth"
+                    type="number"
+                    min={1}
+                    max={10}
+                    disabled={!simParentAgentId}
+                    value={simDelegationDepth}
+                    onChange={(e) => setSimDelegationDepth(Number(e.target.value) || 1)}
+                    className="w-full px-3 py-1.5 text-sm font-mono border border-slate-300 rounded-md bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                  />
+                </div>
               </div>
 
               <div>

@@ -64,6 +64,36 @@ class ApprovalNotificationEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class SecurityAlertEvent:
+    """Pre-redacted high-severity security alert (e.g., automated circuit-breaker quarantine)."""
+
+    event_type: str
+    severity: str
+    trace_id: str
+    agent_id: str
+    agent_name: str
+    matched_rule_ids: list[str]
+    summary: str
+    details: dict[str, Any]
+    triggered_at: datetime
+    incidents_url: str
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "event_type": self.event_type,
+            "severity": self.severity,
+            "trace_id": self.trace_id,
+            "agent_id": self.agent_id,
+            "agent_name": self.agent_name,
+            "matched_rule_ids": list(self.matched_rule_ids),
+            "summary": self.summary,
+            "details": dict(self.details),
+            "triggered_at": self.triggered_at.isoformat(),
+            "incidents_url": self.incidents_url,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class NotificationDeliveryResult:
     """Outcome of dispatching a notification to a single channel."""
 
@@ -97,7 +127,7 @@ def verify_webhook_signature(
 
 
 class NotificationDispatcher:
-    """Dispatches redacted HITL approval alerts across mock, Resend, and signed webhook channels."""
+    """Dispatches redacted HITL approval & security alerts via mock, Resend, and signed webhooks."""
 
     def __init__(
         self,
@@ -125,6 +155,13 @@ class NotificationDispatcher:
         """Build authenticated UI review link (never embeds one-click approval tokens)."""
         base = self._settings.approval_ui_base_url.rstrip("/")
         return f"{base}?approval_id={approval_id}"
+
+    def build_incidents_url(self) -> str:
+        """Build authenticated UI incidents review URL derived from APPROVAL_UI_BASE_URL."""
+        base = self._settings.approval_ui_base_url.rstrip("/")
+        if base.endswith("/approvals"):
+            return f"{base[:-10]}/incidents"
+        return f"{base}/incidents"
 
     async def dispatch(self, event: ApprovalNotificationEvent) -> list[NotificationDeliveryResult]:
         """Dispatch a pre-redacted approval notification according to NOTIFICATION_MODE."""
@@ -156,6 +193,116 @@ class NotificationDispatcher:
             results.append(await self._send_signed_webhook(safe_dict))
 
         return results
+
+    async def dispatch_security_alert(
+        self,
+        event: SecurityAlertEvent,
+    ) -> list[NotificationDeliveryResult]:
+        """Dispatch a redacted high-severity security alert across configured channels."""
+        raw_payload = event.to_json_dict()
+        redacted_payload = self._redactor.redact_value(raw_payload)
+        safe_dict: dict[str, Any] = (
+            redacted_payload if isinstance(redacted_payload, dict) else {"event": redacted_payload}
+        )
+
+        mode = self._settings.notification_mode
+        results: list[NotificationDeliveryResult] = []
+
+        if mode == "mock":
+            self._mock_history.append(safe_dict)
+            results.append(
+                NotificationDeliveryResult(
+                    channel="mock",
+                    delivered=True,
+                    detail="Recorded security alert in local mock notification queue",
+                    status_code=200,
+                )
+            )
+            return results
+
+        if mode in {"resend", "multi"}:
+            results.append(await self._send_resend_security_alert(event, safe_dict))
+
+        if mode in {"webhook", "multi"}:
+            results.append(await self._send_signed_webhook(safe_dict))
+
+        return results
+
+    async def _send_resend_security_alert(
+        self,
+        event: SecurityAlertEvent,
+        safe_payload: dict[str, Any],
+    ) -> NotificationDeliveryResult:
+        api_key_obj = self._settings.resend_api_key
+        recipients = self._settings.resend_approver_emails_list
+        if api_key_obj is None or not api_key_obj.get_secret_value().strip():
+            return NotificationDeliveryResult(
+                channel="resend",
+                delivered=False,
+                detail="RESEND_API_KEY not configured",
+            )
+        api_key = api_key_obj.get_secret_value().strip()
+        if api_key.startswith("re_REPLACE") or not recipients:
+            return NotificationDeliveryResult(
+                channel="resend",
+                delivered=False,
+                detail="Resend alerting is not configured with live recipients/key",
+            )
+
+        escaped_details = html.escape(
+            json.dumps(safe_payload.get("details", {}), indent=2, sort_keys=True)
+        )
+        html_body = (
+            f"<h2>AgentShield Security Alert ({html.escape(event.severity.upper())})</h2>"
+            f"<p><strong>Event:</strong> {html.escape(event.event_type)}<br>"
+            f"<strong>Agent:</strong> {html.escape(event.agent_name)} "
+            f"(<code>{html.escape(event.agent_id)}</code>)<br>"
+            f"<strong>Rules:</strong> {html.escape(', '.join(event.matched_rule_ids))}<br>"
+            f"<strong>Summary:</strong> {html.escape(event.summary)}</p>"
+            f"<pre>{escaped_details}</pre>"
+            f'<p><a href="{html.escape(event.incidents_url, quote=True)}">'
+            "Review Security Incidents in AgentShield Console</a></p>"
+        )
+        body = {
+            "from": self._settings.resend_from_email,
+            "to": recipients,
+            "subject": (
+                f"[AgentShield {event.severity.upper()}] "
+                f"{event.event_type}: {event.agent_name}"
+            ),
+            "html": html_body,
+        }
+        try:
+            async with httpx.AsyncClient(
+                transport=self._resend_transport,
+                timeout=httpx.Timeout(5.0),
+            ) as client:
+                resp = await client.post(
+                    "https://api.resend.com/emails",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=body,
+                )
+            ok = 200 <= resp.status_code < 300
+            detail_msg = (
+                "Security alert sent via Resend API"
+                if ok
+                else f"Resend HTTP {resp.status_code}"
+            )
+            return NotificationDeliveryResult(
+                channel="resend",
+                delivered=ok,
+                detail=detail_msg,
+                status_code=resp.status_code,
+            )
+        except httpx.HTTPError as exc:
+            return NotificationDeliveryResult(
+                channel="resend",
+                delivered=False,
+                detail=f"Resend network error ({type(exc).__name__})",
+            )
 
     async def _send_resend_email(
         self,

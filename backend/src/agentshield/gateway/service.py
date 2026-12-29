@@ -36,6 +36,7 @@ from agentshield.gateway.circuit_breaker import (
     DenialCircuitBreaker,
 )
 from agentshield.gateway.rate_limiter import PostgresRateLimiter, QuotaExceededError
+from agentshield.notifications.dispatcher import NotificationDispatcher
 from agentshield.policy.interface import (
     AgentPolicySubject,
     PolicyDecision,
@@ -161,6 +162,7 @@ class GatewayService:
         redactor: RedactionPipeline,
         rate_limiter: PostgresRateLimiter | None = None,
         approval_service: ApprovalService | None = None,
+        notification_dispatcher: NotificationDispatcher | None = None,
         telemetry: TelemetryManager | None = None,
     ) -> None:
         self._settings = settings
@@ -169,7 +171,10 @@ class GatewayService:
         self._audit = audit_service
         self._redactor = redactor
         self._rate_limiter = rate_limiter or PostgresRateLimiter(settings)
-        self._circuit_breaker = DenialCircuitBreaker(settings)
+        self._circuit_breaker = DenialCircuitBreaker(
+            settings,
+            notification_dispatcher=notification_dispatcher,
+        )
         self._approval_service = approval_service
         self._telemetry = telemetry
 

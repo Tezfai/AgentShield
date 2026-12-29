@@ -49,6 +49,7 @@ from agentshield.api.schemas import (
     PolicySimulateRequest,
     PolicySimulateResponse,
     PolicyVersionResponse,
+    QuarantineReleaseRequest,
     RotateAgentKeyRequest,
     RotateAgentKeyResponse,
     ToolResponse,
@@ -97,6 +98,7 @@ from agentshield.gateway.service import (
 from agentshield.notifications.dispatcher import NotificationDispatcher
 from agentshield.policy.interface import (
     AgentPolicySubject,
+    DelegationPolicyContext,
     PolicyEngine,
     PolicyInput,
     ToolPolicyResource,
@@ -255,6 +257,7 @@ def create_app(
         audit_service=audit_service,
         redactor=redactor,
         approval_service=approval_service,
+        notification_dispatcher=resolved_notifier,
         telemetry=resolved_telemetry,
     )
 
@@ -965,6 +968,50 @@ def create_app(
         return _to_agent_response(agent)
 
     @application.post(
+        "/api/v1/agents/{agent_id}/quarantine/release",
+        response_model=AgentResponse,
+        tags=["agents"],
+    )
+    async def release_agent_quarantine(
+        agent_id: uuid.UUID,
+        payload: QuarantineReleaseRequest,
+        session: SessionDep,
+        principal: SecurityAdminDep,
+    ) -> AgentResponse:
+        res = await session.execute(
+            select(Agent).options(selectinload(Agent.keys)).where(Agent.id == agent_id)
+        )
+        agent = res.scalar_one_or_none()
+        if agent is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+        if agent.status != "suspended":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Agent is not currently quarantined/suspended",
+            )
+
+        agent.status = "active"
+        await session.flush()
+        await audit_service.append_event(
+            session,
+            trace_id=uuid.uuid4().hex,
+            event_type="QUARANTINE_RELEASED",
+            decision="ALLOW",
+            outcome="SUCCESS",
+            agent_id=agent.id,
+            actor_id=principal.actor_id,
+            matched_rule_ids=["RBAC_SECURITY_ADMIN", "RULE_QUARANTINE_RELEASED_AUDITED"],
+            payload={
+                "agent_name": agent.name,
+                "previous_status": "suspended",
+                "new_status": "active",
+                "reason": payload.reason.strip(),
+            },
+        )
+        await session.commit()
+        return _to_agent_response(agent)
+
+    @application.post(
         "/api/v1/agents/{agent_id}/keys/{key_id}/revoke",
         response_model=AgentKeySummary,
         tags=["agents"],
@@ -1179,6 +1226,27 @@ def create_app(
                 detail=str(exc),
             ) from exc
 
+        delegation_ctx: DelegationPolicyContext | None = None
+        if payload.delegation_parent_agent_id is not None:
+            parent_res = await session.execute(
+                select(Agent).where(Agent.id == payload.delegation_parent_agent_id)
+            )
+            parent_agent = parent_res.scalar_one_or_none()
+            if parent_agent is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Delegation parent agent not found",
+                )
+            delegation_ctx = DelegationPolicyContext(
+                parent_agent_id=str(parent_agent.id),
+                parent_agent_name=parent_agent.name,
+                delegation_depth=payload.delegation_depth,
+                max_depth=resolved_settings.delegation_max_depth,
+                chain_agent_ids=[str(parent_agent.id)],
+                parent_roles=list(parent_agent.roles),
+                parent_allowed_tools=list(parent_agent.allowed_tools),
+            )
+
         policy_input = PolicyInput(
             request_id=f"sim_{uuid.uuid4().hex[:12]}",
             trace_id=f"sim_{uuid.uuid4().hex[:12]}",
@@ -1203,6 +1271,7 @@ def create_app(
             canonical_args_sha256=args_sha256,
             session_taint_labels=list(payload.session_taint_labels),
             acting_user_id=payload.acting_user_id,
+            delegation=delegation_ctx,
         )
 
         sim = await policy_service.simulate(

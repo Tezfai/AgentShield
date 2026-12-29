@@ -192,6 +192,12 @@ class CreatePolicyDraftRequest(BaseModel):
     rego_source: str = Field(min_length=10, max_length=131072)
 
 
+class QuarantineReleaseRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=5, max_length=500)
+
+
 class PolicySimulateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -200,6 +206,8 @@ class PolicySimulateRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     session_taint_labels: list[str] = Field(default_factory=list, max_length=16)
     acting_user_id: str | None = Field(default=None, max_length=128)
+    delegation_parent_agent_id: uuid.UUID | None = None
+    delegation_depth: int = Field(default=1, ge=1, le=10)
     policy_version_id: uuid.UUID | None = None
     rego_source: str | None = Field(default=None, max_length=131072)
 

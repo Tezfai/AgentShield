@@ -113,6 +113,8 @@ export interface PolicySimulatePayload {
   arguments: Record<string, unknown>;
   session_taint_labels: string[];
   acting_user_id?: string | null;
+  delegation_parent_agent_id?: string | null;
+  delegation_depth?: number;
   policy_version_id?: string | null;
   rego_source?: string | null;
 }

@@ -134,6 +134,11 @@ export const controlPlaneApi = {
       method: "PATCH",
       body: JSON.stringify({ status }),
     }),
+  releaseAgentQuarantine: (agentId: string, reason: string) =>
+    apiFetch<AgentRecord>(`/agents/${agentId}/quarantine/release`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
   updateToolEnabled: (toolId: string, enabled: boolean) =>
     apiFetch<ToolRecord>(`/tools/${toolId}/enabled`, {
       method: "PATCH",

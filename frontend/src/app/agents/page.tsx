@@ -37,6 +37,8 @@ export default function AgentsPage() {
     response: RotateAgentKeyResponse;
   } | null>(null);
   const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
+  const [releaseTargetId, setReleaseTargetId] = useState<string | null>(null);
+  const [releaseReason, setReleaseReason] = useState("");
   const [copied, setCopied] = useState(false);
 
   const fetchAgentsAndTools = useCallback(async () => {
@@ -169,17 +171,45 @@ export default function AgentsPage() {
   };
 
   const handleToggleStatus = async (agent: AgentRecord) => {
-    const nextStatus = agent.status === "active" ? "suspended" : "active";
+    if (agent.status === "suspended") {
+      setReleaseTargetId(releaseTargetId === agent.id ? null : agent.id);
+      setReleaseReason("");
+      return;
+    }
     setBusyAgentId(agent.id);
     setError(null);
     try {
-      await controlPlaneApi.updateAgentStatus(agent.id, nextStatus);
+      await controlPlaneApi.updateAgentStatus(agent.id, "suspended");
       await loadData();
     } catch (err) {
       setError(
         err instanceof ControlPlaneApiError
           ? `${err.errorCode}: ${err.message}`
-          : `Failed to set agent status to ${nextStatus}.`,
+          : "Failed to suspend agent.",
+      );
+    } finally {
+      setBusyAgentId(null);
+    }
+  };
+
+  const handleReleaseQuarantine = async (agent: AgentRecord) => {
+    const trimmed = releaseReason.trim();
+    if (trimmed.length < 5) {
+      setError("Enter an investigation note (at least 5 characters) before releasing quarantine.");
+      return;
+    }
+    setBusyAgentId(agent.id);
+    setError(null);
+    try {
+      await controlPlaneApi.releaseAgentQuarantine(agent.id, trimmed);
+      setReleaseTargetId(null);
+      setReleaseReason("");
+      await loadData();
+    } catch (err) {
+      setError(
+        err instanceof ControlPlaneApiError
+          ? `${err.errorCode}: ${err.message}`
+          : "Failed to release agent from quarantine.",
       );
     } finally {
       setBusyAgentId(null);
@@ -444,7 +474,7 @@ export default function AgentsPage() {
                               ) : (
                                 <>
                                   <PlayCircle className="w-3 h-3" />
-                                  Activate
+                                  Release Quarantine
                                 </>
                               )}
                             </button>
@@ -457,6 +487,34 @@ export default function AgentsPage() {
                               <RefreshCw className="w-3 h-3" />
                               Rotate Key
                             </button>
+                          </div>
+                        )}
+                        {agent.status === "suspended" && releaseTargetId === agent.id && (
+                          <div className="bg-emerald-50 border border-emerald-200 rounded p-2 space-y-1.5 max-w-xs">
+                            <input
+                              type="text"
+                              value={releaseReason}
+                              onChange={(e) => setReleaseReason(e.target.value)}
+                              placeholder="Incident review note (required)..."
+                              className="w-full px-2 py-1 text-xs bg-white border border-emerald-300 rounded"
+                            />
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleReleaseQuarantine(agent)}
+                                className="px-2 py-1 text-[11px] font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800 disabled:opacity-50"
+                              >
+                                Confirm Audited Release
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setReleaseTargetId(null)}
+                                className="px-2 py-1 text-[11px] text-slate-600 hover:underline"
+                              >
+                                Cancel
+                              </button>
+                            </div>
                           </div>
                         )}
                       </td>

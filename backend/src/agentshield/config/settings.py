@@ -116,11 +116,13 @@ class Settings(BaseSettings):
         default=SecretStr("dev-only-webhook-secret-replace-with-64-hex-chars-in-env")
     )
 
-    # LLM Provider (mock default for zero-cost reproducible dev/CI)
-    llm_provider: Literal["mock", "openai"] = "mock"
+    # LLM Provider (mock default for zero-cost reproducible dev/CI; openai & anthropic opt-in)
+    llm_provider: Literal["mock", "openai", "anthropic"] = "mock"
     openai_api_key: SecretStr | None = None
     openai_default_model: str = "gpt-4.1-mini"
     openai_tracing_disabled: bool = True
+    anthropic_api_key: SecretStr | None = None
+    anthropic_default_model: str = "claude-sonnet-4-20250514"
 
     # Phase 7: OpenTelemetry Distributed Tracing & Span Redaction
     otel_exporter_mode: Literal["disabled", "otlp_http", "memory"] = "disabled"
@@ -240,6 +242,10 @@ class Settings(BaseSettings):
             key = self.openai_api_key.get_secret_value().strip()
             if key and not key.startswith("sk-proj-REPLACE"):
                 secrets.add(key)
+        if self.anthropic_api_key is not None:
+            akey = self.anthropic_api_key.get_secret_value().strip()
+            if akey and not akey.startswith("sk-ant-REPLACE"):
+                secrets.add(akey)
         if self.resend_api_key is not None:
             rkey = self.resend_api_key.get_secret_value().strip()
             if rkey and not rkey.startswith("re_REPLACE"):
