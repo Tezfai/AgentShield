@@ -37,6 +37,8 @@ from agentshield.redaction.redactor import VALUE_PATTERNS
 from agentshield.sandbox.docker_executor import DockerSandboxExecutor
 
 INCIDENT_SEVERITY_MAP: dict[str, tuple[Literal["critical", "high", "medium"], str]] = {
+    "AGENT_CIRCUIT_BREAKER_TRIPPED": ("critical", "Automated Agent Quarantine (Circuit Breaker)"),
+    "DELEGATION_DENIED": ("critical", "Multi-Agent Delegation Escalation / Violation"),
     "SSRF_BLOCKED": ("critical", "SSRF / Network Pivot"),
     "MCP_MANIFEST_MISMATCH": ("critical", "MCP Rug-Pull / Tool Poisoning"),
     "RUN_HIJACK_DENIED": ("critical", "Cross-Agent Run Hijack"),
@@ -543,6 +545,11 @@ def build_console_router() -> APIRouter:
             otel_otlp_endpoint=request.app.state.telemetry.otlp_endpoint,
             otel_redaction_enforced=request.app.state.telemetry.redaction_enforced,
             otel_allow_external_export=settings.otel_allow_external_export,
+            delegation_max_depth=settings.delegation_max_depth,
+            delegation_max_ttl_seconds=settings.delegation_max_ttl_seconds,
+            anomaly_circuit_breaker_enabled=settings.anomaly_circuit_breaker_enabled,
+            anomaly_denial_burst_threshold=settings.anomaly_denial_burst_threshold,
+            anomaly_denial_window_seconds=settings.anomaly_denial_window_seconds,
             credential_broker_scopes=broker.list_scopes(),
             redaction_pattern_labels=[label for label, _ in VALUE_PATTERNS],
         )

@@ -206,6 +206,21 @@ export default function SystemSettingsPage() {
               </dd>
               <dt className="text-slate-500">Idempotency Retention</dt>
               <dd className="font-mono text-slate-900">{config.idempotency_ttl_hours}h</dd>
+              <dt className="text-slate-500">Multi-Agent Delegation Caps</dt>
+              <dd className="font-mono text-slate-900">
+                max depth {config.delegation_max_depth} &bull; max TTL{" "}
+                {config.delegation_max_ttl_seconds}s
+              </dd>
+              <dt className="text-slate-500">Anomaly Circuit Breaker</dt>
+              <dd className="font-mono text-slate-900 flex items-center gap-2">
+                <DecisionBadge
+                  value={config.anomaly_circuit_breaker_enabled ? "ACTIVE" : "DISABLED"}
+                />
+                <span>
+                  {config.anomaly_denial_burst_threshold} denials /{" "}
+                  {config.anomaly_denial_window_seconds}s
+                </span>
+              </dd>
             </dl>
           </section>
 

@@ -17,13 +17,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentshield.approvals.service import ApprovalService
 from agentshield.audit.service import AuditService
 from agentshield.auth.agent_auth import AgentAuthError, verify_agent_credentials
+from agentshield.auth.delegation import (
+    DelegationError,
+    VerifiedDelegation,
+    sign_delegation_token,
+    verify_live_delegation,
+)
 from agentshield.config.settings import Settings
 from agentshield.credentials.broker import CredentialScopeError
-from agentshield.db.models import ExecutionRun, IdempotencyRecord, Tool
+from agentshield.db.models import Agent, ExecutionRun, IdempotencyRecord, Tool
 from agentshield.gateway.canonicalizer import (
     CanonicalizationError,
     canonical_sha256,
     canonicalize_json,
+)
+from agentshield.gateway.circuit_breaker import (
+    BREAKER_DENIAL_EVENT_TYPES,
+    DenialCircuitBreaker,
 )
 from agentshield.gateway.rate_limiter import PostgresRateLimiter, QuotaExceededError
 from agentshield.policy.interface import (
@@ -46,6 +56,34 @@ from agentshield.tools.registry import ToolRegistry
 from agentshield.tools.sql_tool import SQLValidationError
 
 IDEMPOTENCY_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+class DelegationIssueRequest(BaseModel):
+    """Request submitted by an authenticated parent agent to delegate work to a child agent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    child_agent_id: uuid.UUID
+    run_id: str | None = Field(default=None, max_length=64)
+    acting_user_id: str | None = Field(default=None, max_length=128)
+    scoped_tools: list[str] | None = Field(default=None, max_length=64)
+    ttl_seconds: int = Field(default=120, ge=10, le=3600)
+
+
+class DelegationIssueResponse(BaseModel):
+    """Short-lived signed delegation token and its effective attenuated permission bounds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    delegation_token: str
+    run_id: str
+    parent_agent_id: uuid.UUID
+    child_agent_id: uuid.UUID
+    delegation_depth: int
+    max_depth: int
+    effective_roles: list[str]
+    effective_allowed_tools: list[str]
+    expires_at: datetime
 
 
 class GatewayInvokeRequest(BaseModel):
@@ -80,6 +118,8 @@ class GatewayInvokeResponse(BaseModel):
     approval_id: uuid.UUID | None = None
     binding_sha256: str | None = None
     expires_at: datetime | None = None
+    delegation_parent_agent_id: str | None = None
+    delegation_depth: int | None = None
 
 
 class GatewayError(Exception):
@@ -129,8 +169,291 @@ class GatewayService:
         self._audit = audit_service
         self._redactor = redactor
         self._rate_limiter = rate_limiter or PostgresRateLimiter(settings)
+        self._circuit_breaker = DenialCircuitBreaker(settings)
         self._approval_service = approval_service
         self._telemetry = telemetry
+
+    async def issue_delegation(
+        self,
+        session: AsyncSession,
+        *,
+        request: DelegationIssueRequest,
+        authorization_header: str | None,
+        claimed_agent_id: str | None = None,
+        incoming_delegation_token: str | None = None,
+        trace_id: str | None = None,
+    ) -> DelegationIssueResponse:
+        """Issue a cryptographically signed, attenuated delegation token to a child agent."""
+        resolved_trace_id = trace_id or uuid.uuid4().hex
+        request_id = uuid.uuid4().hex
+
+        try:
+            auth_parent = await verify_agent_credentials(
+                session,
+                authorization_header=authorization_header,
+                claimed_agent_id=claimed_agent_id,
+                settings=self._settings,
+            )
+        except AgentAuthError as exc:
+            await self._persist_audit_or_fail_closed(
+                session,
+                trace_id=resolved_trace_id,
+                event_type="AUTH_DENIED",
+                decision="DENY",
+                outcome="UNAUTHORIZED",
+                matched_rule_ids=[exc.reason_code],
+                payload={"request_id": request_id, "reason": exc.detail},
+            )
+            raise GatewayError(
+                status_code=401,
+                trace_id=resolved_trace_id,
+                decision="DENY",
+                error_code=exc.reason_code,
+                message=exc.detail,
+                matched_rule_ids=[exc.reason_code],
+            ) from exc
+
+        parent = auth_parent.agent
+        child = await session.get(Agent, request.child_agent_id)
+        if child is None or child.status != "active":
+            await self._persist_audit_or_fail_closed(
+                session,
+                trace_id=resolved_trace_id,
+                event_type="DELEGATION_DENIED",
+                decision="DENY",
+                outcome="DENIED",
+                agent_id=parent.id,
+                actor_id=f"agent:{parent.name}",
+                matched_rule_ids=["RULE_DELEGATION_CHILD_UNAVAILABLE"],
+                payload={
+                    "request_id": request_id,
+                    "child_agent_id": str(request.child_agent_id),
+                },
+            )
+            raise GatewayError(
+                status_code=404 if child is None else 403,
+                trace_id=resolved_trace_id,
+                decision="DENY",
+                error_code="DELEGATION_CHILD_UNAVAILABLE",
+                message="Target child agent does not exist or is inactive",
+                matched_rule_ids=["RULE_DELEGATION_CHILD_UNAVAILABLE"],
+            )
+
+        if child.id == parent.id:
+            await self._persist_audit_or_fail_closed(
+                session,
+                trace_id=resolved_trace_id,
+                event_type="DELEGATION_DENIED",
+                decision="DENY",
+                outcome="DENIED",
+                agent_id=parent.id,
+                actor_id=f"agent:{parent.name}",
+                matched_rule_ids=["RULE_DELEGATION_SELF_FORBIDDEN"],
+                payload={"request_id": request_id},
+            )
+            raise GatewayError(
+                status_code=403,
+                trace_id=resolved_trace_id,
+                decision="DENY",
+                error_code="DELEGATION_SELF_FORBIDDEN",
+                message="An agent cannot delegate permissions to itself",
+                matched_rule_ids=["RULE_DELEGATION_SELF_FORBIDDEN"],
+            )
+
+        incoming: VerifiedDelegation | None = None
+        if incoming_delegation_token is not None and incoming_delegation_token.strip():
+            try:
+                incoming = await verify_live_delegation(
+                    session,
+                    raw_token=incoming_delegation_token,
+                    authenticated_agent=parent,
+                    settings=self._settings,
+                )
+            except DelegationError as exc:
+                await self._persist_audit_or_fail_closed(
+                    session,
+                    trace_id=resolved_trace_id,
+                    event_type="DELEGATION_DENIED",
+                    decision="DENY",
+                    outcome="DENIED",
+                    agent_id=parent.id,
+                    actor_id=f"agent:{parent.name}",
+                    matched_rule_ids=[exc.rule_id],
+                    payload={"request_id": request_id, "reason": exc.detail},
+                )
+                raise GatewayError(
+                    status_code=exc.status_code,
+                    trace_id=resolved_trace_id,
+                    decision="DENY",
+                    error_code=exc.error_code,
+                    message=exc.detail,
+                    matched_rule_ids=[exc.rule_id],
+                ) from exc
+
+        if incoming is not None:
+            if str(child.id) in incoming.policy_context.chain_agent_ids:
+                await self._persist_audit_or_fail_closed(
+                    session,
+                    trace_id=resolved_trace_id,
+                    event_type="DELEGATION_DENIED",
+                    decision="DENY",
+                    outcome="DENIED",
+                    agent_id=parent.id,
+                    actor_id=f"agent:{parent.name}",
+                    matched_rule_ids=["RULE_DELEGATION_CYCLE_DETECTED"],
+                    payload={
+                        "request_id": request_id,
+                        "child_agent_id": str(child.id),
+                        "chain": incoming.policy_context.chain_agent_ids,
+                    },
+                )
+                raise GatewayError(
+                    status_code=403,
+                    trace_id=resolved_trace_id,
+                    decision="DENY",
+                    error_code="DELEGATION_CYCLE_DETECTED",
+                    message="Circular delegation chain rejected",
+                    matched_rule_ids=["RULE_DELEGATION_CYCLE_DETECTED"],
+                )
+            next_depth = incoming.policy_context.delegation_depth + 1
+            max_depth = min(incoming.policy_context.max_depth, self._settings.delegation_max_depth)
+            if next_depth > max_depth:
+                await self._persist_audit_or_fail_closed(
+                    session,
+                    trace_id=resolved_trace_id,
+                    event_type="DELEGATION_DENIED",
+                    decision="DENY",
+                    outcome="DENIED",
+                    agent_id=parent.id,
+                    actor_id=f"agent:{parent.name}",
+                    matched_rule_ids=["RULE_DELEGATION_DEPTH_EXCEEDED"],
+                    payload={
+                        "request_id": request_id,
+                        "attempted_depth": next_depth,
+                        "max_depth": max_depth,
+                    },
+                )
+                raise GatewayError(
+                    status_code=403,
+                    trace_id=resolved_trace_id,
+                    decision="DENY",
+                    error_code="DELEGATION_DEPTH_EXCEEDED",
+                    message=f"Delegation depth {next_depth} exceeds max depth {max_depth}",
+                    matched_rule_ids=["RULE_DELEGATION_DEPTH_EXCEEDED"],
+                )
+            chain_ids = [*incoming.policy_context.chain_agent_ids, str(parent.id)]
+            parent_chain_roles = set(incoming.policy_context.parent_roles) & set(parent.roles)
+            parent_chain_tools = (
+                set(incoming.policy_context.parent_allowed_tools) & set(parent.allowed_tools)
+            )
+            run = await session.get(ExecutionRun, incoming.run_id)
+            if run is None:
+                raise GatewayError(
+                    status_code=404,
+                    trace_id=resolved_trace_id,
+                    decision="DENY",
+                    error_code="DELEGATION_RUN_NOT_FOUND",
+                    message="Delegated execution run no longer exists",
+                    matched_rule_ids=["RULE_DELEGATION_RUN_NOT_FOUND"],
+                )
+            resolved_acting_user = incoming.claims.acting_user_id or request.acting_user_id
+        else:
+            next_depth = 1
+            max_depth = self._settings.delegation_max_depth
+            chain_ids = [str(parent.id)]
+            parent_chain_roles = set(parent.roles)
+            parent_chain_tools = set(parent.allowed_tools)
+            run = await self._resolve_or_create_run(
+                session,
+                agent_id=parent.id,
+                agent_name=parent.name,
+                requested_run_id=request.run_id,
+                acting_user_id=request.acting_user_id,
+                trace_id=resolved_trace_id,
+                request_id=request_id,
+                tool_name="gateway.delegate",
+            )
+            resolved_acting_user = request.acting_user_id or run.acting_user_id
+
+        scoped_tools_clean: list[str] | None = None
+        if request.scoped_tools is not None:
+            requested_set = {t.strip() for t in request.scoped_tools if t.strip()}
+            disallowed = sorted(requested_set - parent_chain_tools)
+            if disallowed:
+                await self._persist_audit_or_fail_closed(
+                    session,
+                    trace_id=resolved_trace_id,
+                    event_type="DELEGATION_DENIED",
+                    decision="DENY",
+                    outcome="DENIED",
+                    agent_id=parent.id,
+                    actor_id=f"agent:{parent.name}",
+                    matched_rule_ids=["RULE_DELEGATION_SCOPE_EXCEEDED"],
+                    payload={
+                        "request_id": request_id,
+                        "disallowed_tools": disallowed,
+                    },
+                )
+                raise GatewayError(
+                    status_code=403,
+                    trace_id=resolved_trace_id,
+                    decision="DENY",
+                    error_code="DELEGATION_SCOPE_EXCEEDED",
+                    message=f"Cannot delegate tools outside parent scope: {disallowed}",
+                    matched_rule_ids=["RULE_DELEGATION_SCOPE_EXCEEDED"],
+                )
+            scoped_tools_clean = sorted(requested_set)
+
+        effective_roles = sorted(parent_chain_roles & set(child.roles))
+        effective_tools_set = parent_chain_tools & set(child.allowed_tools)
+        if scoped_tools_clean is not None:
+            effective_tools_set &= set(scoped_tools_clean)
+        effective_tools = sorted(effective_tools_set)
+
+        token, expires_at = sign_delegation_token(
+            parent_agent=parent,
+            child_agent=child,
+            run_id=run.id,
+            acting_user_id=resolved_acting_user,
+            delegation_depth=next_depth,
+            max_depth=max_depth,
+            chain_agent_ids=chain_ids,
+            scoped_tools=scoped_tools_clean,
+            ttl_seconds=request.ttl_seconds,
+            settings=self._settings,
+        )
+
+        await self._persist_audit_or_fail_closed(
+            session,
+            trace_id=resolved_trace_id,
+            event_type="DELEGATION_ISSUED",
+            decision="ALLOW",
+            outcome="SUCCESS",
+            agent_id=parent.id,
+            actor_id=f"agent:{parent.name}",
+            matched_rule_ids=["RULE_DELEGATION_ATTENUATED_ISSUED"],
+            payload={
+                "request_id": request_id,
+                "run_id": str(run.id),
+                "child_agent_id": str(child.id),
+                "child_agent_name": child.name,
+                "delegation_depth": next_depth,
+                "effective_roles": effective_roles,
+                "effective_allowed_tools": effective_tools,
+                "expires_at": expires_at.isoformat(),
+            },
+        )
+        return DelegationIssueResponse(
+            delegation_token=token,
+            run_id=str(run.id),
+            parent_agent_id=parent.id,
+            child_agent_id=child.id,
+            delegation_depth=next_depth,
+            max_depth=max_depth,
+            effective_roles=effective_roles,
+            effective_allowed_tools=effective_tools,
+            expires_at=expires_at,
+        )
 
     async def invoke(
         self,
@@ -141,6 +464,7 @@ class GatewayService:
         claimed_agent_id: str | None = None,
         trace_id: str | None = None,
         idempotency_key: str | None = None,
+        delegation_token: str | None = None,
     ) -> GatewayInvokeResponse:
         resolved_trace_id = trace_id or uuid.uuid4().hex
         if self._telemetry is None:
@@ -151,6 +475,7 @@ class GatewayService:
                 claimed_agent_id=claimed_agent_id,
                 resolved_trace_id=resolved_trace_id,
                 idempotency_key=idempotency_key,
+                delegation_token=delegation_token,
             )
         with self._telemetry.start_span(
             "gateway.invoke",
@@ -168,11 +493,21 @@ class GatewayService:
                     claimed_agent_id=claimed_agent_id,
                     resolved_trace_id=resolved_trace_id,
                     idempotency_key=idempotency_key,
+                    delegation_token=delegation_token,
                 )
                 span.set_attribute("agentshield.decision", response.decision)
                 span.set_attribute("agentshield.status", response.status)
                 span.set_attribute("agentshield.matched_rules", response.matched_rule_ids)
                 span.set_attribute("agentshield.session_taints", response.session_taint_labels)
+                if response.delegation_parent_agent_id is not None:
+                    span.set_attribute(
+                        "agentshield.delegation_parent_id",
+                        response.delegation_parent_agent_id,
+                    )
+                    span.set_attribute(
+                        "agentshield.delegation_depth",
+                        response.delegation_depth or 1,
+                    )
                 return response
             except GatewayError as exc:
                 span.set_attribute("agentshield.decision", exc.decision)
@@ -189,6 +524,7 @@ class GatewayService:
         claimed_agent_id: str | None = None,
         resolved_trace_id: str,
         idempotency_key: str | None = None,
+        delegation_token: str | None = None,
     ) -> GatewayInvokeResponse:
         started = time.perf_counter()
         request_id = uuid.uuid4().hex
@@ -226,6 +562,38 @@ class GatewayService:
             ) from exc
 
         agent = auth_agent.agent
+
+        # 1b. Verify optional multi-agent delegation token live against DB ancestor chain
+        verified_delegation: VerifiedDelegation | None = None
+        if delegation_token is not None and delegation_token.strip():
+            try:
+                verified_delegation = await verify_live_delegation(
+                    session,
+                    raw_token=delegation_token,
+                    authenticated_agent=agent,
+                    settings=self._settings,
+                )
+            except DelegationError as exc:
+                await self._persist_audit_or_fail_closed(
+                    session,
+                    trace_id=resolved_trace_id,
+                    event_type="DELEGATION_DENIED",
+                    decision="DENY",
+                    outcome="DENIED",
+                    agent_id=agent.id,
+                    actor_id=f"agent:{agent.name}",
+                    tool_name=request.tool_name,
+                    matched_rule_ids=[exc.rule_id],
+                    payload={"request_id": request_id, "reason": exc.detail},
+                )
+                raise GatewayError(
+                    status_code=exc.status_code,
+                    trace_id=resolved_trace_id,
+                    decision="DENY",
+                    error_code=exc.error_code,
+                    message=exc.detail,
+                    matched_rule_ids=[exc.rule_id],
+                ) from exc
 
         # 2. Canonicalize & check Idempotency-Key deduplication BEFORE quota/execution
         clean_idem_key: str | None = None
@@ -341,6 +709,9 @@ class GatewayService:
                 "args_sha256": args_sha256,
                 "run_id": request.run_id,
                 "acting_user_id": request.acting_user_id,
+                "delegation_jti": (
+                    verified_delegation.claims.jti if verified_delegation is not None else None
+                ),
             }
         )
         if clean_idem_key is not None:
@@ -447,19 +818,70 @@ class GatewayService:
                 matched_rule_ids=["RULE_INPUT_SCHEMA_VALIDATION_FAILED"],
             ) from exc
 
-        # 9. Resolve server-side ExecutionRun (enforcing strict per-agent ownership & taint state)
-        run = await self._resolve_or_create_run(
-            session,
-            agent_id=agent.id,
-            agent_name=agent.name,
-            requested_run_id=request.run_id,
-            acting_user_id=request.acting_user_id,
-            trace_id=resolved_trace_id,
-            request_id=request_id,
-            tool_name=db_tool.name,
+        # 9. Resolve server-side ExecutionRun (bound to delegated parent run or owning agent)
+        if verified_delegation is not None:
+            if (
+                request.run_id is not None
+                and request.run_id.strip()
+                and request.run_id.strip() != str(verified_delegation.run_id)
+            ):
+                await self._persist_audit_or_fail_closed(
+                    session,
+                    trace_id=resolved_trace_id,
+                    event_type="RUN_HIJACK_DENIED",
+                    decision="DENY",
+                    outcome="DENIED",
+                    agent_id=agent.id,
+                    actor_id=f"agent:{agent.name}",
+                    tool_name=db_tool.name,
+                    matched_rule_ids=["RULE_RUN_OWNERSHIP_MISMATCH"],
+                    payload={
+                        "request_id": request_id,
+                        "attempted_run_id": request.run_id.strip(),
+                        "delegated_run_id": str(verified_delegation.run_id),
+                    },
+                )
+                raise GatewayError(
+                    status_code=403,
+                    trace_id=resolved_trace_id,
+                    decision="DENY",
+                    error_code="RUN_OWNERSHIP_MISMATCH",
+                    message="Requested run_id does not match verified delegation run",
+                    matched_rule_ids=["RULE_RUN_OWNERSHIP_MISMATCH"],
+                )
+            delegated_run = await session.get(ExecutionRun, verified_delegation.run_id)
+            if delegated_run is None:
+                raise GatewayError(
+                    status_code=404,
+                    trace_id=resolved_trace_id,
+                    decision="DENY",
+                    error_code="DELEGATION_RUN_NOT_FOUND",
+                    message="Delegated execution run no longer exists",
+                    matched_rule_ids=["RULE_DELEGATION_RUN_NOT_FOUND"],
+                )
+            run = delegated_run
+        else:
+            run = await self._resolve_or_create_run(
+                session,
+                agent_id=agent.id,
+                agent_name=agent.name,
+                requested_run_id=request.run_id,
+                acting_user_id=request.acting_user_id,
+                trace_id=resolved_trace_id,
+                request_id=request_id,
+                tool_name=db_tool.name,
+            )
+
+        delegation_policy_ctx = (
+            verified_delegation.policy_context if verified_delegation is not None else None
+        )
+        effective_acting_user = (
+            verified_delegation.claims.acting_user_id
+            if verified_delegation is not None and verified_delegation.claims.acting_user_id
+            else (request.acting_user_id or run.acting_user_id)
         )
 
-        # 10. Deterministic policy evaluation with server-side session taint labels (fail closed)
+        # 10. Deterministic policy evaluation with server-side taint & delegation context
         policy_input = PolicyInput(
             request_id=request_id,
             trace_id=resolved_trace_id,
@@ -483,7 +905,8 @@ class GatewayService:
             canonical_args=validated_input.model_dump(mode="json"),
             canonical_args_sha256=args_sha256,
             session_taint_labels=list(run.taint_labels),
-            acting_user_id=request.acting_user_id or run.acting_user_id,
+            acting_user_id=effective_acting_user,
+            delegation=delegation_policy_ctx,
         )
 
         decision = await self._evaluate_policy_fail_closed(policy_input)
@@ -498,7 +921,7 @@ class GatewayService:
                 canonical_args=validated_input.model_dump(mode="json"),
                 canonical_args_sha256=args_sha256,
                 decision=decision,
-                acting_user_id=request.acting_user_id or run.acting_user_id,
+                acting_user_id=effective_acting_user,
             )
             latency_ms = round((time.perf_counter() - started) * 1000.0, 3)
             pending_resp = GatewayInvokeResponse(
@@ -517,6 +940,16 @@ class GatewayService:
                 approval_id=approval.id,
                 binding_sha256=approval.binding_sha256,
                 expires_at=approval.expires_at,
+                delegation_parent_agent_id=(
+                    delegation_policy_ctx.parent_agent_id
+                    if delegation_policy_ctx is not None
+                    else None
+                ),
+                delegation_depth=(
+                    delegation_policy_ctx.delegation_depth
+                    if delegation_policy_ctx is not None
+                    else None
+                ),
             )
             if clean_idem_key is not None:
                 session.add(
@@ -534,6 +967,18 @@ class GatewayService:
             return pending_resp
 
         if decision.effect != "ALLOW":
+            deny_payload: dict[str, Any] = {
+                "request_id": request_id,
+                "run_id": str(run.id),
+                "key_prefix": auth_agent.key_prefix,
+                "args_sha256": args_sha256,
+                "session_taint_labels": list(run.taint_labels),
+                "arguments": validated_input.model_dump(mode="json"),
+                "rationale": decision.rationale,
+            }
+            if delegation_policy_ctx is not None:
+                deny_payload["delegation_parent_agent_id"] = delegation_policy_ctx.parent_agent_id
+                deny_payload["delegation_depth"] = delegation_policy_ctx.delegation_depth
             await self._persist_audit_or_fail_closed(
                 session,
                 trace_id=resolved_trace_id,
@@ -545,15 +990,7 @@ class GatewayService:
                 tool_name=db_tool.name,
                 policy_version_id=decision.policy_version,
                 matched_rule_ids=decision.matched_rule_ids,
-                payload={
-                    "request_id": request_id,
-                    "run_id": str(run.id),
-                    "key_prefix": auth_agent.key_prefix,
-                    "args_sha256": args_sha256,
-                    "session_taint_labels": list(run.taint_labels),
-                    "arguments": validated_input.model_dump(mode="json"),
-                    "rationale": decision.rationale,
-                },
+                payload=deny_payload,
             )
             raise GatewayError(
                 status_code=403,
@@ -822,6 +1259,16 @@ class GatewayService:
             output=output_dict,
             latency_ms=latency_ms,
             idempotency_replayed=False,
+            delegation_parent_agent_id=(
+                delegation_policy_ctx.parent_agent_id
+                if delegation_policy_ctx is not None
+                else None
+            ),
+            delegation_depth=(
+                delegation_policy_ctx.delegation_depth
+                if delegation_policy_ctx is not None
+                else None
+            ),
         )
 
         # 13. Persist IdempotencyRecord (if requested) + redacted hash-chained audit record
@@ -838,6 +1285,20 @@ class GatewayService:
                 )
             )
 
+        allow_payload: dict[str, Any] = {
+            "request_id": request_id,
+            "run_id": str(run.id),
+            "key_prefix": auth_agent.key_prefix,
+            "args_sha256": args_sha256,
+            "session_taint_labels": updated_taints,
+            "arguments": validated_input.model_dump(mode="json"),
+            "output": output_dict,
+            "latency_ms": latency_ms,
+        }
+        if delegation_policy_ctx is not None:
+            allow_payload["delegation_parent_agent_id"] = delegation_policy_ctx.parent_agent_id
+            allow_payload["delegation_depth"] = delegation_policy_ctx.delegation_depth
+
         await self._persist_audit_or_fail_closed(
             session,
             trace_id=resolved_trace_id,
@@ -849,16 +1310,7 @@ class GatewayService:
             tool_name=db_tool.name,
             policy_version_id=decision.policy_version,
             matched_rule_ids=decision.matched_rule_ids,
-            payload={
-                "request_id": request_id,
-                "run_id": str(run.id),
-                "key_prefix": auth_agent.key_prefix,
-                "args_sha256": args_sha256,
-                "session_taint_labels": updated_taints,
-                "arguments": validated_input.model_dump(mode="json"),
-                "output": output_dict,
-                "latency_ms": latency_ms,
-            },
+            payload=allow_payload,
         )
 
         return response_obj
@@ -1011,3 +1463,14 @@ class GatewayService:
                 message="Audit persistence failed; request aborted fail-closed",
                 matched_rule_ids=["SYSTEM_AUDIT_FAIL_CLOSED"],
             ) from exc
+
+        if agent_id is not None and event_type in BREAKER_DENIAL_EVENT_TYPES:
+            agent_row = await session.get(Agent, agent_id)
+            if agent_row is not None:
+                await self._circuit_breaker.evaluate_and_maybe_trip(
+                    session,
+                    agent=agent_row,
+                    trigger_event_type=event_type,
+                    trace_id=trace_id,
+                    audit_service=self._audit,
+                )

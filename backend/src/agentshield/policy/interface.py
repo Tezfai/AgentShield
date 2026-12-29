@@ -32,6 +32,20 @@ class ToolPolicyResource(BaseModel):
     enabled: bool
 
 
+class DelegationPolicyContext(BaseModel):
+    """Verified cryptographic multi-agent delegation lineage fed to deterministic policy."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    parent_agent_id: str
+    parent_agent_name: str
+    delegation_depth: int = Field(ge=1)
+    max_depth: int = Field(ge=1)
+    chain_agent_ids: list[str]
+    parent_roles: list[str]
+    parent_allowed_tools: list[str]
+
+
 class PolicyInput(BaseModel):
     """Canonical structured input sent to any PolicyEngine adapter (baseline or OPA)."""
 
@@ -46,6 +60,7 @@ class PolicyInput(BaseModel):
     canonical_args_sha256: str
     session_taint_labels: list[str] = Field(default_factory=list)
     acting_user_id: str | None = None
+    delegation: DelegationPolicyContext | None = None
 
 
 class PolicyObligations(BaseModel):

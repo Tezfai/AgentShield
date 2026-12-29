@@ -330,6 +330,11 @@ export interface SystemConfigRecord {
   otel_otlp_endpoint: string;
   otel_redaction_enforced: boolean;
   otel_allow_external_export: boolean;
+  delegation_max_depth: number;
+  delegation_max_ttl_seconds: number;
+  anomaly_circuit_breaker_enabled: boolean;
+  anomaly_denial_burst_threshold: number;
+  anomaly_denial_window_seconds: number;
   credential_broker_scopes: string[];
   redaction_pattern_labels: string[];
 }

@@ -30,27 +30,37 @@ deny_rules contains "RULE_TAINTED_EGRESS_BLOCKED" if {
 	label in {"confidential", "restricted"}
 }
 
+deny_rules contains "RULE_DELEGATION_DEPTH_EXCEEDED" if {
+	input.delegation != null
+	input.delegation.delegation_depth > input.delegation.max_depth
+}
+
+deny_rules contains "RULE_DELEGATION_TOOL_ESCALATION_BLOCKED" if {
+	input.delegation != null
+	not (input.tool.name in input.delegation.parent_allowed_tools)
+}
+
 deny_rules contains "RULE_ADD_NUMBERS_BOUND_EXCEEDED" if {
 	input.tool.name == "AddNumbers"
-	not ("high_limit_math" in input.agent.roles)
+	not ("high_limit_math" in effective_roles)
 	abs(input.canonical_args.a) > 10000
 }
 
 deny_rules contains "RULE_ADD_NUMBERS_BOUND_EXCEEDED" if {
 	input.tool.name == "AddNumbers"
-	not ("high_limit_math" in input.agent.roles)
+	not ("high_limit_math" in effective_roles)
 	abs(input.canonical_args.b) > 10000
 }
 
 deny_rules contains "RULE_CATALOG_LIMIT_EXCEEDED" if {
 	input.tool.name == "LookupCatalog"
-	not ("catalog_admin" in input.agent.roles)
+	not ("catalog_admin" in effective_roles)
 	input.canonical_args.limit > 10
 }
 
 deny_rules contains "RULE_SANDBOX_ROLE_REQUIRED" if {
 	input.tool.name == "RunSandboxedPython"
-	not ("sandbox_runner" in input.agent.roles)
+	not ("sandbox_runner" in effective_roles)
 }
 
 # ------------------------------------------------------------------------------
@@ -68,8 +78,24 @@ approval_rules contains "RULE_CRITICAL_RISK_REQUIRES_APPROVAL" if {
 }
 
 # ------------------------------------------------------------------------------
-# Explicit ALLOW condition (only when zero deny and zero approval rules match)
+# Effective attenuated role set & explicit ALLOW condition
 # ------------------------------------------------------------------------------
+
+effective_roles contains role if {
+	input.delegation == null
+	some role in input.agent.roles
+}
+
+effective_roles contains role if {
+	not input.delegation
+	some role in input.agent.roles
+}
+
+effective_roles contains role if {
+	input.delegation != null
+	some role in input.agent.roles
+	role in input.delegation.parent_roles
+}
 
 tool_allowlisted if {
 	input.tool.name in input.agent.allowed_tools

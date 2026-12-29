@@ -158,3 +158,80 @@ test_allow_sandbox_python_with_role if {
 	res := authz.decision with input as sandbox_req
 	res.effect == "ALLOW"
 }
+
+test_allow_delegated_call_within_parent_intersection if {
+	delegated := object.union(base_input, {
+		"delegation": {
+			"parent_agent_id": "00000000-0000-0000-0000-000000000099",
+			"parent_agent_name": "OrchestratorBot",
+			"delegation_depth": 1,
+			"max_depth": 3,
+			"chain_agent_ids": ["00000000-0000-0000-0000-000000000099"],
+			"parent_roles": ["analyst"],
+			"parent_allowed_tools": ["AddNumbers"],
+		},
+	})
+	res := authz.decision with input as delegated
+	res.effect == "ALLOW"
+}
+
+test_deny_delegated_tool_escalation_not_in_parent_allowlist if {
+	delegated := object.union(base_input, {
+		"agent": object.union(base_input.agent, {
+			"allowed_tools": ["AddNumbers", "LookupCatalog"],
+		}),
+		"tool": object.union(base_input.tool, {"name": "LookupCatalog"}),
+		"canonical_args": {"limit": 5},
+		"delegation": {
+			"parent_agent_id": "00000000-0000-0000-0000-000000000099",
+			"parent_agent_name": "LowPrivParent",
+			"delegation_depth": 1,
+			"max_depth": 3,
+			"chain_agent_ids": ["00000000-0000-0000-0000-000000000099"],
+			"parent_roles": ["analyst"],
+			"parent_allowed_tools": ["AddNumbers"],
+		},
+	})
+	res := authz.decision with input as delegated
+	res.effect == "DENY"
+	"RULE_DELEGATION_TOOL_ESCALATION_BLOCKED" in res.matched_rule_ids
+}
+
+test_deny_delegated_role_escalation_attenuates_high_limit_math if {
+	delegated := object.union(base_input, {
+		"agent": object.union(base_input.agent, {
+			"roles": ["analyst", "high_limit_math"],
+			"allowed_tools": ["AddNumbers"],
+		}),
+		"canonical_args": {"a": 50000, "b": 1},
+		"delegation": {
+			"parent_agent_id": "00000000-0000-0000-0000-000000000099",
+			"parent_agent_name": "StandardParent",
+			"delegation_depth": 1,
+			"max_depth": 3,
+			"chain_agent_ids": ["00000000-0000-0000-0000-000000000099"],
+			"parent_roles": ["analyst"],
+			"parent_allowed_tools": ["AddNumbers"],
+		},
+	})
+	res := authz.decision with input as delegated
+	res.effect == "DENY"
+	"RULE_ADD_NUMBERS_BOUND_EXCEEDED" in res.matched_rule_ids
+}
+
+test_deny_delegation_depth_exceeded if {
+	too_deep := object.union(base_input, {
+		"delegation": {
+			"parent_agent_id": "00000000-0000-0000-0000-000000000099",
+			"parent_agent_name": "DeepParent",
+			"delegation_depth": 4,
+			"max_depth": 3,
+			"chain_agent_ids": ["a", "b", "c", "d"],
+			"parent_roles": ["analyst"],
+			"parent_allowed_tools": ["AddNumbers"],
+		},
+	})
+	res := authz.decision with input as too_deep
+	res.effect == "DENY"
+	"RULE_DELEGATION_DEPTH_EXCEEDED" in res.matched_rule_ids
+}

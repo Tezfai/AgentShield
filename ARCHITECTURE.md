@@ -188,7 +188,8 @@ To avoid split-brain authorization drift between disconnected permission tables 
 All Admin endpoints require valid Admin OIDC/JWT + RBAC role verification. Agent Gateway endpoints require verified Agent Identity credentials.
 
 - **Agent Gateway (Data-to-Control Boundary):**
-  - `POST /api/v1/gateway/invoke` — Mediate a tool call (supports `Idempotency-Key` header).
+  - `POST /api/v1/gateway/invoke` — Mediate a tool call (supports `Idempotency-Key` and signed `X-Delegation-Token` headers).
+  - `POST /api/v1/gateway/delegations` — Issue a short-lived HS256-signed, privilege-attenuated multi-agent delegation token bound to a shared `ExecutionRun`.
   - `GET /api/v1/gateway/approvals/{approval_id}` — Poll approval status / retrieve sanitized execution result (scoped strictly to the owning `agent_id`).
 - **Admin Control Plane API:**
   - `GET /api/v1/health` — Liveness & dependency readiness (DB, Policy Engine).
@@ -290,3 +291,4 @@ agentshield/
 | Enterprise Frontend Console (Next.js 16 / TS / Tailwind) | **Implemented** | Overview, Live Activity SSE (`/activity`), Approval Queue (`/approvals`), Security Incidents (`/incidents`), Agents & Keys (`/agents`), Tool Registry (`/tools`), Policies & Simulator + Diff (`/policies`), Audit History + Export (`/audit`), Benchmarks (`/benchmarks`), System Config + OTel posture (`/settings`), Operator Login (`/login`), `HttpOnly` JWT cookie auth, strict CSP & HTTP security headers |
 | OpenTelemetry / Jaeger, CI Gates & DR Runbook | **Implemented** | Local Jaeger (`1.63.0`), `TelemetryManager` with mandatory `RedactingSpanProcessor` + `RedactingSpanExporter` & loopback-only default, HTTP/Gateway/OPA/HITL/Sandbox spans, 5-job GitHub Actions CI (`.github/workflows/ci.yml`), OWASP LLM/Web test matrix, verified Postgres backup/restore scripts & `docs/DISASTER_RECOVERY.md` |
 | Reproducible Security & Latency Benchmarks | **Implemented** | Synthetic Enterprise Suite (`dev` 12 + frozen `held_out` 16) + AgentDojo-aligned suite (`held_out` 6) across M1–M4, live OTel latency decomposition, immutable `benchmarks/results/published/` JSONL manifests, PostgreSQL `benchmark_runs` persistence, `/benchmarks` UI table, and automated zero-fabrication CI verification |
+| Multi-Agent Delegation Attenuation & Anomaly Circuit Breaker | **Implemented** | HS256-signed delegation tokens (`POST /api/v1/gateway/delegations`, `X-Delegation-Token`) with live DB ancestor revalidation, strict OPA tool/role intersection (`RULE_DELEGATION_TOOL_ESCALATION_BLOCKED`, `RULE_DELEGATION_DEPTH_EXCEEDED`), cycle detection, bidirectional taint sharing, and automated sliding-window denial-burst quarantine (`AGENT_CIRCUIT_BREAKER_TRIPPED`) |

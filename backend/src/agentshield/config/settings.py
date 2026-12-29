@@ -132,6 +132,13 @@ class Settings(BaseSettings):
     otel_allow_external_export: bool = False
     otel_export_timeout_seconds: int = Field(default=3, ge=1, le=30)
 
+    # Phase 9: Multi-Agent Delegation Attenuation & Automated Denial-Burst Circuit Breaker
+    delegation_max_depth: int = Field(default=3, ge=1, le=8)
+    delegation_max_ttl_seconds: int = Field(default=300, ge=10, le=3600)
+    anomaly_circuit_breaker_enabled: bool = True
+    anomaly_denial_burst_threshold: int = Field(default=10, ge=2, le=500)
+    anomaly_denial_window_seconds: int = Field(default=60, ge=10, le=3600)
+
     @field_validator("policy_fail_closed")
     @classmethod
     def enforce_fail_closed(cls, value: bool) -> bool:

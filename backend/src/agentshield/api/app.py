@@ -87,6 +87,8 @@ from agentshield.gateway.canonicalizer import (
     canonicalize_json,
 )
 from agentshield.gateway.service import (
+    DelegationIssueRequest,
+    DelegationIssueResponse,
     GatewayError,
     GatewayInvokeRequest,
     GatewayInvokeResponse,
@@ -684,6 +686,7 @@ def create_app(
         x_agent_id: Annotated[str | None, Header(alias="X-Agent-ID")] = None,
         x_trace_id: Annotated[str | None, Header(alias="X-Trace-ID")] = None,
         idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        x_delegation_token: Annotated[str | None, Header(alias="X-Delegation-Token")] = None,
     ) -> GatewayInvokeResponse:
         result = await gateway_service.invoke(
             session,
@@ -692,12 +695,36 @@ def create_app(
             claimed_agent_id=x_agent_id,
             trace_id=x_trace_id,
             idempotency_key=idempotency_key,
+            delegation_token=x_delegation_token,
         )
         if result.status == "PENDING":
             response.status_code = status.HTTP_202_ACCEPTED
         if result.idempotency_replayed:
             response.headers["X-Idempotency-Replayed"] = "true"
         return result
+
+    @application.post(
+        "/api/v1/gateway/delegations",
+        response_model=DelegationIssueResponse,
+        status_code=status.HTTP_201_CREATED,
+        tags=["gateway"],
+    )
+    async def gateway_issue_delegation(
+        payload: DelegationIssueRequest,
+        session: SessionDep,
+        authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+        x_agent_id: Annotated[str | None, Header(alias="X-Agent-ID")] = None,
+        x_trace_id: Annotated[str | None, Header(alias="X-Trace-ID")] = None,
+        x_delegation_token: Annotated[str | None, Header(alias="X-Delegation-Token")] = None,
+    ) -> DelegationIssueResponse:
+        return await gateway_service.issue_delegation(
+            session,
+            request=payload,
+            authorization_header=authorization,
+            claimed_agent_id=x_agent_id,
+            incoming_delegation_token=x_delegation_token,
+            trace_id=x_trace_id,
+        )
 
     @application.get(
         "/api/v1/gateway/approvals/{approval_id}",

@@ -466,5 +466,10 @@ class SystemConfigResponse(BaseModel):
     otel_otlp_endpoint: str
     otel_redaction_enforced: bool
     otel_allow_external_export: bool
+    delegation_max_depth: int
+    delegation_max_ttl_seconds: int
+    anomaly_circuit_breaker_enabled: bool
+    anomaly_denial_burst_threshold: int
+    anomaly_denial_window_seconds: int
     credential_broker_scopes: list[str]
     redaction_pattern_labels: list[str]
