@@ -102,6 +102,11 @@ from agentshield.gateway.service import (
     GatewayService,
 )
 from agentshield.notifications.dispatcher import NotificationDispatcher, SecurityAlertEvent
+from agentshield.policy.guardrails import (
+    PolicyGuardrailsReport,
+    PolicyGuardrailsRequest,
+    run_policy_guardrails,
+)
 from agentshield.policy.interface import (
     AgentPolicySubject,
     DelegationPolicyContext,
@@ -120,6 +125,7 @@ from agentshield.policy.service import (
 from agentshield.redaction.redactor import RedactionPipeline
 from agentshield.sandbox.docker_executor import DockerSandboxExecutor
 from agentshield.sandbox.egress_proxy import SafeEgressProxy
+from agentshield.telemetry.metrics import MetricsCollector
 from agentshield.telemetry.tracing import TelemetryManager
 from agentshield.tools.builtin import create_default_tool_registry
 from agentshield.tools.mcp_adapter import GovernedMCPTool
@@ -219,6 +225,7 @@ def create_app(
     credential_broker: CredentialBroker | None = None,
     notifier: NotificationDispatcher | None = None,
     telemetry: TelemetryManager | None = None,
+    metrics: MetricsCollector | None = None,
 ) -> FastAPI:
     """Create and configure a FastAPI AgentShield Control Plane instance."""
     resolved_settings = settings or get_settings()
@@ -227,12 +234,14 @@ def create_app(
         settings=resolved_settings,
         redactor=redactor,
     )
+    resolved_metrics = metrics or MetricsCollector()
     resolved_broker = credential_broker or build_default_credential_broker(
         resolved_settings, redactor
     )
     resolved_sandbox = sandbox_executor or DockerSandboxExecutor(
         resolved_settings,
         telemetry=resolved_telemetry,
+        metrics=resolved_metrics,
     )
     resolved_egress = egress_proxy or SafeEgressProxy(resolved_settings)
     resolved_notifier = notifier or NotificationDispatcher(resolved_settings, redactor=redactor)
@@ -258,6 +267,7 @@ def create_app(
         redactor=redactor,
         notifier=resolved_notifier,
         telemetry=resolved_telemetry,
+        metrics=resolved_metrics,
     )
     gateway_service = GatewayService(
         settings=resolved_settings,
@@ -268,6 +278,7 @@ def create_app(
         approval_service=approval_service,
         notification_dispatcher=resolved_notifier,
         telemetry=resolved_telemetry,
+        metrics=resolved_metrics,
     )
 
     @asynccontextmanager
@@ -296,6 +307,7 @@ def create_app(
 
     application.state.settings = resolved_settings
     application.state.telemetry = resolved_telemetry
+    application.state.metrics = resolved_metrics
     application.state.db_manager = db_manager
     application.state.tool_registry = resolved_registry
     application.state.policy_engine = resolved_policy
@@ -1089,6 +1101,7 @@ def create_app(
             payload=details,
         )
         await session.commit()
+        resolved_metrics.record_emergency_containment()
 
         # Best-effort redacted security alert dispatch (never rolls back containment)
         try:
@@ -1556,6 +1569,24 @@ def create_app(
             decision=sim.decision,
             evaluated_source=sim.evaluated_source,
             latency_ms=sim.latency_ms,
+        )
+
+    @application.post(
+        "/api/v1/policies/verify-guardrails",
+        response_model=PolicyGuardrailsReport,
+        tags=["policies"],
+    )
+    async def verify_policy_guardrails(
+        payload: PolicyGuardrailsRequest,
+        session: SessionDep,
+        _principal: ViewerDep,
+    ) -> PolicyGuardrailsReport:
+        """Run the 8-case deterministic pre-activation Rego security guardrail suite."""
+        return await run_policy_guardrails(
+            session,
+            policy_service=policy_service,
+            policy_version_id=payload.policy_version_id,
+            rego_source=payload.rego_source,
         )
 
     # --------------------------------------------------------------------------

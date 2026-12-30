@@ -42,6 +42,7 @@ from agentshield.db.session import DatabaseManager
 from agentshield.policy.opa_engine import OPAPolicyEngine
 from agentshield.redaction.redactor import VALUE_PATTERNS
 from agentshield.sandbox.docker_executor import DockerSandboxExecutor
+from agentshield.telemetry.metrics import MetricsCollector, SLOSnapshot
 
 INCIDENT_SEVERITY_MAP: dict[str, tuple[Literal["critical", "high", "medium"], str]] = {
     "AGENT_EMERGENCY_CONTAINED": ("critical", "SOC Emergency Agent Containment"),
@@ -650,6 +651,28 @@ def build_console_router() -> APIRouter:
             anomaly_denial_window_seconds=settings.anomaly_denial_window_seconds,
             credential_broker_scopes=broker.list_scopes(),
             redaction_pattern_labels=[label for label, _ in VALUE_PATTERNS],
+        )
+
+    @router.get("/system/slo", response_model=SLOSnapshot, tags=["system"])
+    async def get_system_slo(
+        request: Request,
+        _principal: ViewerDep,
+    ) -> SLOSnapshot:
+        """Return live operational SLO targets, p50/p95/p99 latencies, and decision counters."""
+        metrics: MetricsCollector = request.app.state.metrics
+        return metrics.slo_snapshot()
+
+    @router.get("/metrics", tags=["system"])
+    async def get_prometheus_metrics(
+        request: Request,
+        _principal: ViewerDep,
+    ) -> Response:
+        """Export bounded-cardinality Prometheus 0.0.4 metrics (authenticated Viewer+ RBAC)."""
+        metrics: MetricsCollector = request.app.state.metrics
+        return Response(
+            content=metrics.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
         )
 
     return router

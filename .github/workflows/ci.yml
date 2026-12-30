@@ -18,7 +18,7 @@ jobs:
     name: OPA Rego v1 Policy Unit Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run deterministic Rego v1 policy test suite
         run: |
           docker run --rm \
@@ -29,8 +29,8 @@ jobs:
     name: Backend Lint, Strict MyPy, Bandit & Vulnerability Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
         with:
           enable-cache: true
           python-version: "3.12"
@@ -50,8 +50,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: [opa-policy-tests, backend-quality-and-security]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
         with:
           enable-cache: true
           python-version: "3.12"
@@ -85,8 +85,8 @@ jobs:
     name: Frontend TypeScript, ESLint, Next.js Build & npm audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -111,7 +111,7 @@ jobs:
     name: Repository Secret, Exclusion & Hygiene Gate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fail if any ignored, secret, or private planning file is tracked in Git
         run: |
           ignored_tracked="$(git ls-files --cached --ignored --exclude-from=.gitignore)"

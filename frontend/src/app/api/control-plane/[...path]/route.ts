@@ -24,6 +24,7 @@ const ALLOWED_ROOT_SEGMENTS = new Set([
   "stream",
   "benchmarks",
   "system",
+  "metrics",
 ]);
 
 function buildSafeUpstreamUrl(segments: string[], search: string): string | null {

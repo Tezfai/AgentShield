@@ -20,6 +20,7 @@ from agentshield.audit.service import AuditService
 from agentshield.config.settings import Settings
 from agentshield.db.models import Agent, AuditLog
 from agentshield.notifications.dispatcher import NotificationDispatcher, SecurityAlertEvent
+from agentshield.telemetry.metrics import MetricsCollector
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +47,11 @@ class DenialCircuitBreaker:
         settings: Settings,
         *,
         notification_dispatcher: NotificationDispatcher | None = None,
+        metrics: MetricsCollector | None = None,
     ) -> None:
         self._settings = settings
         self._notifier = notification_dispatcher
+        self._metrics = metrics
 
     async def evaluate_and_maybe_trip(
         self,
@@ -101,6 +104,8 @@ class DenialCircuitBreaker:
             payload=details,
         )
         await session.commit()
+        if self._metrics is not None:
+            self._metrics.record_circuit_breaker_trip()
 
         # Best-effort security alert dispatch (delivery failure never rolls back quarantine)
         if self._notifier is not None:

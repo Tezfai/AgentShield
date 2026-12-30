@@ -1,13 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Lock, RefreshCw } from "lucide-react";
+import { Activity, ExternalLink, Lock, RefreshCw } from "lucide-react";
 import { controlPlaneApi, ControlPlaneApiError } from "@/lib/api";
-import type { SystemConfigRecord } from "@/lib/types";
+import type { SLOSnapshotRecord, SystemConfigRecord } from "@/lib/types";
 import { DecisionBadge } from "@/components/Badges";
+
+function formatMs(val: number | null): string {
+  return val === null ? "—" : `${val.toFixed(2)} ms`;
+}
 
 export default function SystemSettingsPage() {
   const [config, setConfig] = useState<SystemConfigRecord | null>(null);
+  const [slo, setSlo] = useState<SLOSnapshotRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -15,7 +20,12 @@ export default function SystemSettingsPage() {
     setLoading(true);
     setError(null);
     try {
-      setConfig(await controlPlaneApi.getSystemConfig());
+      const [cfg, sloSnap] = await Promise.all([
+        controlPlaneApi.getSystemConfig(),
+        controlPlaneApi.getSystemSlo(),
+      ]);
+      setConfig(cfg);
+      setSlo(sloSnap);
     } catch (err: unknown) {
       setError(
         err instanceof ControlPlaneApiError
@@ -29,11 +39,11 @@ export default function SystemSettingsPage() {
 
   useEffect(() => {
     let cancelled = false;
-    void controlPlaneApi
-      .getSystemConfig()
-      .then((res) => {
+    void Promise.all([controlPlaneApi.getSystemConfig(), controlPlaneApi.getSystemSlo()])
+      .then(([cfg, sloSnap]) => {
         if (!cancelled) {
-          setConfig(res);
+          setConfig(cfg);
+          setSlo(sloSnap);
           setError(null);
         }
       })
@@ -64,9 +74,9 @@ export default function SystemSettingsPage() {
             System Configuration &amp; Security Posture
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Read-only live view of active Control Plane guardrails, sandbox isolation limits,
-            egress allowlists, notifications, and redaction detectors. Secret values are never
-            exposed.
+            Read-only live view of active Control Plane guardrails, operational SLOs, Prometheus
+            telemetry, sandbox isolation limits, egress allowlists, notifications, and redaction
+            detectors. Secret values are never exposed.
           </p>
         </div>
         <button
@@ -88,6 +98,103 @@ export default function SystemSettingsPage() {
         >
           {error}
         </div>
+      )}
+
+      {slo && (
+        <section
+          id="section-live-slo"
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-teal-700" />
+              <h2 className="text-sm font-semibold text-slate-900">
+                Live Operational SLOs &amp; Prometheus Telemetry
+              </h2>
+              <span className="text-xs font-mono text-slate-500">
+                uptime {Math.round(slo.uptime_seconds)}s
+              </span>
+            </div>
+            <a
+              id="link-prometheus-metrics"
+              href={controlPlaneApi.prometheusMetricsUrl()}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800"
+            >
+              Open Prometheus 0.0.4 Scrape
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-700">
+                  Policy Eval Latency (Target &le; {slo.policy_slo_target_p95_ms}ms p95)
+                </span>
+                <DecisionBadge value={slo.policy_slo_met ? "OK" : "DEGRADED"} />
+              </div>
+              <div className="font-mono text-xs text-slate-900 tabular-nums">
+                p50 {formatMs(slo.policy_eval_p50_ms)} &bull; p95{" "}
+                {formatMs(slo.policy_eval_p95_ms)} &bull; p99 {formatMs(slo.policy_eval_p99_ms)}
+              </div>
+              <div className="text-[11px] font-mono text-slate-500">
+                {slo.total_policy_evaluations} evaluations recorded
+              </div>
+            </div>
+
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-700">
+                  Gateway Mediation (Target &le; {slo.gateway_slo_target_p95_ms}ms p95)
+                </span>
+                <DecisionBadge value={slo.gateway_slo_met ? "OK" : "DEGRADED"} />
+              </div>
+              <div className="font-mono text-xs text-slate-900 tabular-nums">
+                p50 {formatMs(slo.gateway_p50_ms)} &bull; p95 {formatMs(slo.gateway_p95_ms)} &bull;
+                p99 {formatMs(slo.gateway_p99_ms)}
+              </div>
+              <div className="text-[11px] font-mono text-slate-500">
+                {slo.total_gateway_requests} gateway calls &bull; Sandbox p95{" "}
+                {formatMs(slo.sandbox_p95_ms)}
+              </div>
+            </div>
+
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-700">
+                  Fail-Closed Outages (Target 0)
+                </span>
+                <DecisionBadge value={slo.fail_closed_zero_target_met ? "OK" : "DENY"} />
+              </div>
+              <div className="font-mono text-xs text-slate-900 tabular-nums">
+                fail-closed: {slo.fail_closed_events} &bull; CB trips: {slo.circuit_breaker_trips}{" "}
+                &bull; SOC contain: {slo.emergency_containments}
+              </div>
+              <div className="text-[11px] font-mono text-slate-500">
+                HITL created: {slo.approvals_created} &bull; executed: {slo.approvals_executed}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
+            <span className="text-slate-500 font-medium">Policy Decisions (since boot):</span>
+            {Object.keys(slo.decisions).length === 0 ? (
+              <span className="font-mono text-slate-400">No policy decisions recorded yet</span>
+            ) : (
+              Object.entries(slo.decisions).map(([effect, count]) => (
+                <span
+                  key={effect}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-xs text-slate-800"
+                >
+                  <span>{effect}</span>
+                  <span className="font-semibold tabular-nums">{count}</span>
+                </span>
+              ))
+            )}
+          </div>
+        </section>
       )}
 
       {!config ? (

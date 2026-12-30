@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from agentshield.config.settings import Settings
+from agentshield.telemetry.metrics import MetricsCollector
 from agentshield.telemetry.tracing import TelemetryManager
 
 
@@ -94,9 +95,11 @@ class DockerSandboxExecutor:
         settings: Settings,
         *,
         telemetry: TelemetryManager | None = None,
+        metrics: MetricsCollector | None = None,
     ) -> None:
         self._settings = settings
         self._telemetry = telemetry
+        self._metrics = metrics
         self._client = self._build_client(settings)
 
     @staticmethod
@@ -185,12 +188,15 @@ class DockerSandboxExecutor:
     ) -> SandboxResult:
         """Create, execute, wait/kill on timeout, read output, and unconditionally remove."""
         if self._telemetry is None:
-            return await self._run_handler_impl(
+            result = await self._run_handler_impl(
                 tool_name=tool_name,
                 handler=handler,
                 args=args,
                 timeout_seconds=timeout_seconds,
             )
+            if self._metrics is not None:
+                self._metrics.record_sandbox_execution(result.sandbox_latency_ms)
+            return result
         with self._telemetry.start_span(
             "sandbox.docker.execute",
             tracer_name="agentshield.sandbox",
@@ -210,6 +216,8 @@ class DockerSandboxExecutor:
             )
             span.set_attribute("sandbox.exit_code", result.exit_code)
             span.set_attribute("sandbox.latency_ms", result.sandbox_latency_ms)
+            if self._metrics is not None:
+                self._metrics.record_sandbox_execution(result.sandbox_latency_ms)
             return result
 
     async def _run_handler_impl(

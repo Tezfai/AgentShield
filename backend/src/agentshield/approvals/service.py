@@ -41,6 +41,7 @@ from agentshield.policy.interface import (
     ToolPolicyResource,
 )
 from agentshield.redaction.redactor import RedactionPipeline
+from agentshield.telemetry.metrics import MetricsCollector
 from agentshield.telemetry.tracing import TelemetryManager
 from agentshield.tools.registry import ToolRegistry
 
@@ -179,6 +180,7 @@ class ApprovalService:
         redactor: RedactionPipeline,
         notifier: NotificationDispatcher,
         telemetry: TelemetryManager | None = None,
+        metrics: MetricsCollector | None = None,
     ) -> None:
         self._settings = settings
         self._tool_registry = tool_registry
@@ -187,6 +189,7 @@ class ApprovalService:
         self._redactor = redactor
         self._notifier = notifier
         self._telemetry = telemetry
+        self._metrics = metrics
 
     async def create_pending_approval(
         self,
@@ -205,7 +208,7 @@ class ApprovalService:
     ) -> Approval:
         """Persist a cryptographically bound PENDING approval, audit it, and notify approvers."""
         if self._telemetry is None:
-            return await self._create_pending_approval_impl(
+            approval = await self._create_pending_approval_impl(
                 session,
                 trace_id=trace_id,
                 request_id=request_id,
@@ -218,6 +221,9 @@ class ApprovalService:
                 acting_user_id=acting_user_id,
                 ttl_seconds=ttl_seconds,
             )
+            if self._metrics is not None:
+                self._metrics.record_approval_transition(approval.status)
+            return approval
         with self._telemetry.start_span(
             "approval.create",
             tracer_name="agentshield.approvals",
@@ -243,6 +249,8 @@ class ApprovalService:
             )
             span.set_attribute("approval.id", str(approval.id))
             span.set_attribute("approval.status", approval.status)
+            if self._metrics is not None:
+                self._metrics.record_approval_transition(approval.status)
             return approval
 
     async def _create_pending_approval_impl(
@@ -442,13 +450,16 @@ class ApprovalService:
     ) -> Approval:
         """Decide a PENDING approval with separation of duties, atomic claim, and revalidation."""
         if self._telemetry is None:
-            return await self._decide_approval_impl(
+            updated = await self._decide_approval_impl(
                 session,
                 approval_id=approval_id,
                 decision=decision,
                 note=note,
                 principal=principal,
             )
+            if self._metrics is not None:
+                self._metrics.record_approval_transition(updated.status)
+            return updated
         with self._telemetry.start_span(
             "approval.decide",
             tracer_name="agentshield.approvals",
@@ -468,6 +479,8 @@ class ApprovalService:
             )
             span.set_attribute("approval.final_status", updated.status)
             span.set_attribute("agentshield.trace_id", updated.trace_id)
+            if self._metrics is not None:
+                self._metrics.record_approval_transition(updated.status)
             return updated
 
     async def _decide_approval_impl(

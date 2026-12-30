@@ -1,10 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, GitCompareArrows, Play, RotateCcw, Save } from "lucide-react";
+import {
+  CheckCircle2,
+  GitCompareArrows,
+  Play,
+  RotateCcw,
+  Save,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
 import { controlPlaneApi, ControlPlaneApiError } from "@/lib/api";
 import type {
   AgentRecord,
+  PolicyGuardrailsReport,
   PolicySimulateResponse,
   PolicyVersionRecord,
   ToolRecord,
@@ -55,6 +64,10 @@ export default function PoliciesPage() {
   const [draftDescription, setDraftDescription] = useState("Updated Rego v1 policy draft");
   const [editorSource, setEditorSource] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
+
+  // Security Guardrails Verification State (8 non-negotiable invariants)
+  const [verifyingGuardrails, setVerifyingGuardrails] = useState(false);
+  const [guardrailReport, setGuardrailReport] = useState<PolicyGuardrailsReport | null>(null);
 
   // Policy Simulator State
   const [simAgentId, setSimAgentId] = useState("");
@@ -246,6 +259,35 @@ export default function PoliciesPage() {
     }
   };
 
+  const handleVerifyGuardrails = async (mode: "active" | "editor") => {
+    setVerifyingGuardrails(true);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      const report = await controlPlaneApi.verifyPolicyGuardrails(
+        mode === "editor" ? { rego_source: editorSource } : {},
+      );
+      setGuardrailReport(report);
+      if (report.all_passed) {
+        setStatusMessage(
+          `All ${report.passed_count}/${report.total_count} mandatory security guardrails passed against ${report.evaluated_source} (${report.total_latency_ms}ms).`,
+        );
+      } else {
+        setError(
+          `GUARDRAIL_VIOLATION: ${report.failed_count}/${report.total_count} security invariant(s) failed against ${report.evaluated_source}. Do not activate this policy until resolved.`,
+        );
+      }
+    } catch (err: unknown) {
+      setError(
+        err instanceof ControlPlaneApiError
+          ? `${err.errorCode}: ${err.message}`
+          : "Security guardrail verification failed.",
+      );
+    } finally {
+      setVerifyingGuardrails(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -332,7 +374,7 @@ export default function PoliciesPage() {
               <h2 className="text-sm font-semibold text-slate-900">
                 Rego v1 Policy Editor (package agentshield.authz)
               </h2>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {policies.length > 0 && (
                   <button
                     id="btn-toggle-policy-diff"
@@ -348,6 +390,25 @@ export default function PoliciesPage() {
                     {showDiff ? "Hide Diff" : "Compare Diff"}
                   </button>
                 )}
+                <button
+                  id="btn-verify-guardrails-editor"
+                  type="button"
+                  onClick={() => void handleVerifyGuardrails("editor")}
+                  disabled={verifyingGuardrails || !editorSource.trim()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-slate-800 border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-teal-700" />
+                  {verifyingGuardrails ? "Verifying..." : "Verify 8 Guardrails (Editor)"}
+                </button>
+                <button
+                  id="btn-verify-guardrails-active"
+                  type="button"
+                  onClick={() => void handleVerifyGuardrails("active")}
+                  disabled={verifyingGuardrails}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Verify Active
+                </button>
                 <button
                   id="btn-save-policy-draft"
                   type="button"
@@ -425,6 +486,77 @@ export default function PoliciesPage() {
               className="w-full bg-slate-950 text-slate-100 font-mono text-xs p-3.5 rounded-md border border-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/40 leading-relaxed"
             />
           </div>
+
+          {guardrailReport && (
+            <div
+              id="panel-guardrail-report"
+              className="bg-white border border-slate-200 rounded-lg overflow-hidden"
+            >
+              <div
+                className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${
+                  guardrailReport.all_passed
+                    ? "bg-emerald-50 border-emerald-200"
+                    : "bg-red-50 border-red-200"
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  {guardrailReport.all_passed ? (
+                    <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 text-red-700" />
+                  )}
+                  <span
+                    className={`text-sm font-semibold ${
+                      guardrailReport.all_passed ? "text-emerald-900" : "text-red-900"
+                    }`}
+                  >
+                    Pre-Activation Security Guardrails:{" "}
+                    {guardrailReport.passed_count}/{guardrailReport.total_count} Passed
+                  </span>
+                </div>
+                <span className="text-xs font-mono text-slate-600 tabular-nums">
+                  {guardrailReport.evaluated_source} &bull; {guardrailReport.total_latency_ms} ms
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[11px]">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">Guardrail</th>
+                      <th className="px-3 py-2 font-medium">Threat</th>
+                      <th className="px-3 py-2 font-medium">Expected</th>
+                      <th className="px-3 py-2 font-medium">Actual</th>
+                      <th className="px-3 py-2 font-medium">Status</th>
+                      <th className="px-3 py-2 font-medium text-right">Latency</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {guardrailReport.results.map((item) => (
+                      <tr key={item.id} className={item.passed ? "" : "bg-red-50/50"}>
+                        <td className="px-3 py-2">
+                          <div className="font-mono font-semibold text-slate-900">{item.id}</div>
+                          <div className="text-slate-600">{item.name}</div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-slate-700">{item.threat_ref}</td>
+                        <td className="px-3 py-2">
+                          <DecisionBadge value={item.expected_effect} />
+                        </td>
+                        <td className="px-3 py-2">
+                          <DecisionBadge value={item.actual_effect} />
+                        </td>
+                        <td className="px-3 py-2">
+                          <DecisionBadge value={item.passed ? "OK" : "DENY"} />
+                        </td>
+                        <td className="px-3 py-2 font-mono text-right text-slate-600 tabular-nums">
+                          {item.latency_ms}ms
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </section>
 
         <section className="xl:col-span-5">

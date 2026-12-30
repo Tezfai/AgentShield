@@ -51,6 +51,7 @@ from agentshield.sandbox.docker_executor import (
     SandboxUnavailableError,
 )
 from agentshield.sandbox.egress_proxy import SSRFBlockedError
+from agentshield.telemetry.metrics import MetricsCollector
 from agentshield.telemetry.tracing import TelemetryManager
 from agentshield.tools.mcp_adapter import MCPManifestMismatchError
 from agentshield.tools.registry import ToolRegistry
@@ -164,6 +165,7 @@ class GatewayService:
         approval_service: ApprovalService | None = None,
         notification_dispatcher: NotificationDispatcher | None = None,
         telemetry: TelemetryManager | None = None,
+        metrics: MetricsCollector | None = None,
     ) -> None:
         self._settings = settings
         self._tool_registry = tool_registry
@@ -174,9 +176,11 @@ class GatewayService:
         self._circuit_breaker = DenialCircuitBreaker(
             settings,
             notification_dispatcher=notification_dispatcher,
+            metrics=metrics,
         )
         self._approval_service = approval_service
         self._telemetry = telemetry
+        self._metrics = metrics
 
     async def issue_delegation(
         self,
@@ -969,6 +973,12 @@ class GatewayService:
                     )
                 )
                 await session.commit()
+            if self._metrics is not None:
+                self._metrics.record_gateway_outcome(
+                    outcome="REQUIRE_APPROVAL",
+                    tool_name=db_tool.name,
+                    duration_ms=latency_ms,
+                )
             return pending_resp
 
         if decision.effect != "ALLOW":
@@ -1318,6 +1328,13 @@ class GatewayService:
             payload=allow_payload,
         )
 
+        if self._metrics is not None:
+            self._metrics.record_gateway_outcome(
+                outcome="ALLOW",
+                tool_name=db_tool.name,
+                duration_ms=latency_ms,
+            )
+
         return response_obj
 
     async def _resolve_or_create_run(
@@ -1398,23 +1415,33 @@ class GatewayService:
         return ephemeral_run
 
     async def _evaluate_policy_fail_closed(self, policy_input: PolicyInput) -> PolicyDecision:
+        started = time.perf_counter()
         if self._telemetry is None:
-            return await self._evaluate_policy_fail_closed_impl(policy_input)
-        with self._telemetry.start_span(
-            "policy.opa.evaluate",
-            tracer_name="agentshield.policy",
-            attributes={
-                "agentshield.trace_id": policy_input.trace_id,
-                "policy.engine": self._settings.policy_engine,
-                "policy.tool_name": policy_input.tool.name,
-                "policy.taint_labels": policy_input.session_taint_labels,
-            },
-        ) as span:
             decision = await self._evaluate_policy_fail_closed_impl(policy_input)
-            span.set_attribute("policy.effect", decision.effect)
-            span.set_attribute("policy.version", decision.policy_version)
-            span.set_attribute("policy.matched_rules", decision.matched_rule_ids)
-            return decision
+        else:
+            with self._telemetry.start_span(
+                "policy.opa.evaluate",
+                tracer_name="agentshield.policy",
+                attributes={
+                    "agentshield.trace_id": policy_input.trace_id,
+                    "policy.engine": self._settings.policy_engine,
+                    "policy.tool_name": policy_input.tool.name,
+                    "policy.taint_labels": policy_input.session_taint_labels,
+                },
+            ) as span:
+                decision = await self._evaluate_policy_fail_closed_impl(policy_input)
+                span.set_attribute("policy.effect", decision.effect)
+                span.set_attribute("policy.version", decision.policy_version)
+                span.set_attribute("policy.matched_rules", decision.matched_rule_ids)
+        duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        if self._metrics is not None:
+            self._metrics.record_policy_evaluation(
+                effect=decision.effect,
+                engine=self._settings.policy_engine,
+                duration_ms=duration_ms,
+                failed_closed="SYSTEM_FAIL_CLOSED" in decision.matched_rule_ids,
+            )
+        return decision
 
     async def _evaluate_policy_fail_closed_impl(self, policy_input: PolicyInput) -> PolicyDecision:
         try:
@@ -1460,6 +1487,8 @@ class GatewayService:
             await session.commit()
         except Exception as exc:
             await session.rollback()
+            if self._metrics is not None:
+                self._metrics.record_fail_closed("audit_persistence_failed")
             raise GatewayError(
                 status_code=503,
                 trace_id=trace_id,
@@ -1468,6 +1497,13 @@ class GatewayService:
                 message="Audit persistence failed; request aborted fail-closed",
                 matched_rule_ids=["SYSTEM_AUDIT_FAIL_CLOSED"],
             ) from exc
+
+        if self._metrics is not None and event_type != "TOOL_ALLOWED":
+            self._metrics.record_gateway_outcome(
+                outcome=event_type,
+                tool_name=tool_name or "unknown",
+                duration_ms=0.0,
+            )
 
         if agent_id is not None and event_type in BREAKER_DENIAL_EVENT_TYPES:
             agent_row = await session.get(Agent, agent_id)

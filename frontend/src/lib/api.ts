@@ -187,6 +187,13 @@ export const controlPlaneApi = {
     );
   },
   getSystemConfig: () => apiFetch<import("@/lib/types").SystemConfigRecord>("/system/config"),
+  getSystemSlo: () => apiFetch<import("@/lib/types").SLOSnapshotRecord>("/system/slo"),
+  prometheusMetricsUrl: () => `${BASE}/metrics`,
+  verifyPolicyGuardrails: (payload: import("@/lib/types").PolicyGuardrailsPayload = {}) =>
+    apiFetch<import("@/lib/types").PolicyGuardrailsReport>("/policies/verify-guardrails", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   auditExportUrl: (params: { format: "json" | "csv"; event_type?: string; tool_name?: string }) => {
     const search = new URLSearchParams({ format: params.format });
     if (params.event_type) search.set("event_type", params.event_type);

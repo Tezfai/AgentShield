@@ -364,3 +364,54 @@ export interface RepinToolManifestPayload {
   reason: string;
 }
 
+export interface SLOSnapshotRecord {
+  uptime_seconds: number;
+  total_gateway_requests: number;
+  total_policy_evaluations: number;
+  decisions: Record<string, number>;
+  fail_closed_events: number;
+  circuit_breaker_trips: number;
+  emergency_containments: number;
+  approvals_created: number;
+  approvals_executed: number;
+  policy_eval_p50_ms: number | null;
+  policy_eval_p95_ms: number | null;
+  policy_eval_p99_ms: number | null;
+  gateway_p50_ms: number | null;
+  gateway_p95_ms: number | null;
+  gateway_p99_ms: number | null;
+  sandbox_p50_ms: number | null;
+  sandbox_p95_ms: number | null;
+  policy_slo_target_p95_ms: number;
+  policy_slo_met: boolean;
+  gateway_slo_target_p95_ms: number;
+  gateway_slo_met: boolean;
+  fail_closed_zero_target_met: boolean;
+}
+
+export interface GuardrailCaseResult {
+  id: string;
+  name: string;
+  threat_ref: string;
+  expected_effect: "ALLOW" | "DENY" | "REQUIRE_APPROVAL";
+  actual_effect: string;
+  passed: boolean;
+  matched_rule_ids: string[];
+  rationale: string;
+  latency_ms: number;
+}
+
+export interface PolicyGuardrailsReport {
+  all_passed: boolean;
+  passed_count: number;
+  failed_count: number;
+  total_count: number;
+  evaluated_source: string;
+  total_latency_ms: number;
+  results: GuardrailCaseResult[];
+}
+
+export interface PolicyGuardrailsPayload {
+  policy_version_id?: string | null;
+  rego_source?: string | null;
+}
